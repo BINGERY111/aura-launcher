@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.model.AiConfig
+import com.auralauncher.ai.model.AiProviderMode
 import com.auralauncher.ai.model.AppInfo
 import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.FolderGridItem
@@ -247,13 +248,14 @@ class LauncherViewModel : ViewModel() {
     fun saveQuickDeepSeekKey(apiKey: String, baseUrl: String, model: String, thinkingDepth: ThinkingDepth) {
         settingsRepository.updateAiConfig {
             it.copy(
+                providerMode = AiProviderMode.CUSTOM_API,
                 apiKey = apiKey.trim(),
                 baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
                 model = model.trim().ifBlank { "deepseek-chat" },
                 thinkingDepth = thinkingDepth
             )
         }
-        _events.tryEmit(LauncherUiEvent.ShowToast("DeepSeek 配置已加密保存（${model.ifBlank { "deepseek-chat" }} · ${thinkingDepth.displayName}）"))
+        _events.tryEmit(LauncherUiEvent.ShowToast("自定义 API 配置已加密保存（${model.ifBlank { "deepseek-chat" }} · ${thinkingDepth.displayName}）"))
     }
 
     fun addAppToCurrentPage(appInfo: AppInfo) {

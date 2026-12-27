@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -59,6 +60,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -82,10 +84,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.BuildConfig
+import com.auralauncher.ai.ai.DeepSeekClient
+import com.auralauncher.ai.model.AiProviderMode
 import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.IconFrameStyle
 import com.auralauncher.ai.model.IconShape
 import com.auralauncher.ai.model.PageTransitionStyle
+import com.auralauncher.ai.model.RemoteModelInfo
 import com.auralauncher.ai.model.SwipeAction
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.model.WallpaperPreset
@@ -236,14 +241,14 @@ private fun FourGridSettingsHub(
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 val aiBadgeText = when (aiConfig.assistantMode) {
-                    AssistantMode.AURA_BUILTIN -> if (aiConfig.isConfigured) aiConfig.model else "未配置 Key"
+                    AssistantMode.AURA_BUILTIN -> if (aiConfig.isUsingFreePool) "免费 · ${aiConfig.effectiveModel}" else if (aiConfig.isConfigured) aiConfig.model else "未配置 Key"
                     AssistantMode.SYSTEM_ASSISTANT -> "联动系统助理"
                     AssistantMode.EXTERNAL_APP -> aiConfig.externalAssistantLabel.ifBlank { "第三方助手" }
                 }
                 HubGridTile(
                     icon = Icons.Rounded.AutoAwesome,
                     title = "AI 助手中心",
-                    subtitle = "DeepSeek / 切换 Gemini·千问·Muse 助理",
+                    subtitle = "内置免费池 / DeepSeek API / 联动系统助理",
                     badge = aiBadgeText,
                     badgePositive = aiConfig.isConfigured || aiConfig.usesExternalAssistant,
                     gradient = listOf(Color(0xFF1A1E47), Color(0xFF121833)),
@@ -532,10 +537,23 @@ private fun DeepSeekAiConfigScreen(
     var showKey by remember { mutableStateOf(false) }
     var baseUrl by remember(config.baseUrl) { mutableStateOf(config.baseUrl) }
     var model by remember(config.model) { mutableStateOf(config.model) }
+    var freeModel by remember(config.freeModel) { mutableStateOf(config.freeModel) }
     var thinkingDepth by remember(config.thinkingDepth) { mutableStateOf(config.thinkingDepth) }
     var systemPromptExtra by remember(config.systemPromptExtra) { mutableStateOf(config.systemPromptExtra) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
+
+    var freeModels by remember { mutableStateOf<List<RemoteModelInfo>>(DeepSeekClient.defaultFreeModels()) }
+    var loadingFreeModels by remember { mutableStateOf(false) }
+    var freeRefreshTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(freeRefreshTick) {
+        loadingFreeModels = true
+        app.deepSeekClient.fetchFreeModels().onSuccess { list ->
+            freeModels = list
+        }
+        loadingFreeModels = false
+    }
 
     val installedAssistants = remember { app.systemActions.getInstalledExternalAssistants() }
     val currentSysAssistLabel = remember { app.systemActions.getCurrentSystemAssistantLabel() }
@@ -645,121 +663,276 @@ private fun DeepSeekAiConfigScreen(
             }
         }
 
+        // 1. Primary Built-in Free Model Pool (dsh-our-free-model Kilo public free pool — zero API key!)
         item {
             SettingsCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraCyan)
-                    Spacer(Modifier.width(8.dp))
-                    Text("内置 AI API 配置（DeepSeek / 千问 / Gemini 兼容）", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "输入并保存后，桌面首页的“未添加 DeepSeek API”提示卡片会自动消失。密钥通过系统 Keystore 加密仅存在你本机。",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(12.dp))
-
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("DeepSeek API Key (sk-...)") },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = "显示密钥")
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("API Base URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuickChip("DeepSeek 官方") { baseUrl = "https://api.deepseek.com" }
-                    QuickChip("通义千问") { baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1" }
-                    QuickChip("Gemini") { baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/" }
-                    QuickChip("硅基流动") { baseUrl = "https://api.siliconflow.cn/v1" }
-                    QuickChip("OpenRouter") { baseUrl = "https://openrouter.ai/api/v1" }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                DeepSeekModelAndThinkingSection(
-                    deepSeekClient = app.deepSeekClient,
-                    baseUrl = baseUrl,
-                    apiKey = apiKey,
-                    selectedModel = model,
-                    onModelSelected = { model = it },
-                    thinkingDepth = thinkingDepth,
-                    onThinkingDepthSelected = { thinkingDepth = it }
-                )
-
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = systemPromptExtra,
-                    onValueChange = { systemPromptExtra = it },
-                    label = { Text("自定义人设 / 回复风格偏好（可选）") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            app.settingsRepository.updateAiConfig {
-                                it.copy(
-                                    apiKey = apiKey.trim(),
-                                    baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
-                                    model = model.trim().ifBlank { "deepseek-chat" },
-                                    thinkingDepth = thinkingDepth,
-                                    systemPromptExtra = systemPromptExtra.trim()
-                                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("灵枢内置模型来源", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (config.isUsingFreePool) {
+                        IconButton(
+                            onClick = { freeRefreshTick++ },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            if (loadingFreeModels) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AuraCyan)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "刷新免费模型", tint = AuraCyan, modifier = Modifier.size(19.dp))
                             }
-                            onShowToast("DeepSeek 配置已保存（$model · ${thinkingDepth.displayName}）")
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("保存配置") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
 
-                    OutlinedButton(
-                        enabled = !testing,
-                        onClick = {
-                            val candidate = config.copy(
-                                apiKey = apiKey.trim(),
-                                baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
-                                model = model.trim().ifBlank { "deepseek-chat" },
-                                thinkingDepth = thinkingDepth
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    AiProviderMode.entries.forEach { pm ->
+                        val active = config.providerMode == pm
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) Color(0xFF19325A) else Color(0xFF0E1526))
+                                .border(
+                                    width = if (active) 1.4.dp else 0.7.dp,
+                                    color = if (active) AuraCyan else Color.White.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    app.settingsRepository.updateAiConfig { it.copy(providerMode = pm) }
+                                    onShowToast("已切换至：${pm.displayName}")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (pm == AiProviderMode.BUILTIN_FREE) "免费免 Key 池" else "自定义 API",
+                                color = if (active) AuraCyan else Color.White.copy(alpha = 0.8f),
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
                             )
-                            testing = true
-                            testResult = null
-                            scope.launch {
-                                val res = app.deepSeekClient.testConnection(candidate)
-                                testResult = res.fold(
-                                    onSuccess = { "✅ $it" },
-                                    onFailure = { "❌ ${it.message}" }
-                                )
-                                testing = false
-                            }
                         }
-                    ) {
-                        if (testing) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        else Text("测试连接", color = AuraCyan)
                     }
                 }
 
-                if (!testResult.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(testResult.orEmpty(), color = Color.White.copy(alpha = 0.9f), fontSize = 12.5.sp)
+                Spacer(Modifier.height(10.dp))
+
+                if (config.isUsingFreePool) {
+                    Text(
+                        "已固化来自 dsh-our-free-model 的 Kilo 公共免费池（开箱即用、无需 API Key，默认最高思考）。注：OpenCode 免密通道的 deepseek-v4.1-flash-free 受官方客户端校验与 429 限流限制，本版不伪造指纹；如需官方 DeepSeek 可切至「自定义 API」。",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "⚠️ 隐私提示：免费公共池上游可能记录对话用于改进服务，请勿发送密码、密钥或敏感个人信息。",
+                        color = AuraAmber,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+
+                    Text("选择免费模型（共 ${freeModels.size} 个）：", color = Color.White.copy(alpha = 0.85f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        freeModels.take(12).forEach { m ->
+                            val isSel = freeModel == m.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (isSel) Color(0xFF193055) else Color(0xFF0E1526))
+                                    .border(
+                                        width = if (isSel) 1.2.dp else 0.6.dp,
+                                        color = if (isSel) AuraCyan else Color.White.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        freeModel = m.id
+                                        app.settingsRepository.updateAiConfig {
+                                            it.copy(providerMode = AiProviderMode.BUILTIN_FREE, freeModel = m.id)
+                                        }
+                                        onShowToast("已切换免费模型：${m.id}")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(m.id, color = Color.White, fontSize = 13.sp, fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium)
+                                    if (m.tag.isNotBlank()) {
+                                        Text(m.tag, color = AuraMint, fontSize = 10.5.sp)
+                                    }
+                                }
+                                if (isSel) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AuraCyan, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text("默认思考深度（当前：${thinkingDepth.displayName}）：", color = Color.White.copy(alpha = 0.85f), fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThinkingDepth.entries.forEach { d ->
+                            QuickChip(d.shortBadge + " · " + d.displayName.take(4), selected = thinkingDepth == d) {
+                                thinkingDepth = d
+                                app.settingsRepository.updateAiConfig { it.copy(thinkingDepth = d) }
+                                onShowToast("思考深度已切换：${d.displayName}")
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            enabled = !testing,
+                            onClick = {
+                                val candidate = config.copy(
+                                    providerMode = AiProviderMode.BUILTIN_FREE,
+                                    freeModel = freeModel,
+                                    thinkingDepth = thinkingDepth
+                                )
+                                testing = true
+                                testResult = null
+                                scope.launch {
+                                    val res = app.deepSeekClient.testConnection(candidate)
+                                    testResult = res.fold(
+                                        onSuccess = { "✅ $it" },
+                                        onFailure = { "❌ ${it.message}" }
+                                    )
+                                    testing = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (testing) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            else Text("测试免费模型连通性", color = AuraCyan)
+                        }
+                    }
+                    if (!testResult.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(testResult.orEmpty(), color = Color.White.copy(alpha = 0.9f), fontSize = 12.5.sp)
+                    }
+                } else {
+                    Text(
+                        "输入并保存自定义 DeepSeek / OpenAI 兼容 API Key 后立即生效。密钥通过系统 Keystore 加密仅存在你本机。",
+                        color = Color.White.copy(alpha = 0.65f),
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    OutlinedTextField(
+                        value = apiKey,
+                        onValueChange = { apiKey = it },
+                        label = { Text("DeepSeek / OpenAI API Key (sk-...)") },
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKey = !showKey }) {
+                                Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = "显示密钥")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = { Text("API Base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QuickChip("DeepSeek 官方") { baseUrl = "https://api.deepseek.com" }
+                        QuickChip("通义千问") { baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1" }
+                        QuickChip("Gemini") { baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/" }
+                        QuickChip("硅基流动") { baseUrl = "https://api.siliconflow.cn/v1" }
+                        QuickChip("OpenRouter") { baseUrl = "https://openrouter.ai/api/v1" }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    DeepSeekModelAndThinkingSection(
+                        deepSeekClient = app.deepSeekClient,
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        selectedModel = model,
+                        onModelSelected = { model = it },
+                        thinkingDepth = thinkingDepth,
+                        onThinkingDepthSelected = { thinkingDepth = it }
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = systemPromptExtra,
+                        onValueChange = { systemPromptExtra = it },
+                        label = { Text("自定义人设 / 回复风格偏好（可选）") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                app.settingsRepository.updateAiConfig {
+                                    it.copy(
+                                        providerMode = AiProviderMode.CUSTOM_API,
+                                        apiKey = apiKey.trim(),
+                                        baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
+                                        model = model.trim().ifBlank { "deepseek-chat" },
+                                        thinkingDepth = thinkingDepth,
+                                        systemPromptExtra = systemPromptExtra.trim()
+                                    )
+                                }
+                                onShowToast("自定义 API 配置已保存（$model · ${thinkingDepth.displayName}）")
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("保存配置") }
+
+                        OutlinedButton(
+                            enabled = !testing,
+                            onClick = {
+                                val candidate = config.copy(
+                                    providerMode = AiProviderMode.CUSTOM_API,
+                                    apiKey = apiKey.trim(),
+                                    baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
+                                    model = model.trim().ifBlank { "deepseek-chat" },
+                                    thinkingDepth = thinkingDepth
+                                )
+                                testing = true
+                                testResult = null
+                                scope.launch {
+                                    val res = app.deepSeekClient.testConnection(candidate)
+                                    testResult = res.fold(
+                                        onSuccess = { "✅ $it" },
+                                        onFailure = { "❌ ${it.message}" }
+                                    )
+                                    testing = false
+                                }
+                            }
+                        ) {
+                            if (testing) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            else Text("测试连接", color = AuraCyan)
+                        }
+                    }
+
+                    if (!testResult.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(testResult.orEmpty(), color = Color.White.copy(alpha = 0.9f), fontSize = 12.5.sp)
+                    }
                 }
             }
         }

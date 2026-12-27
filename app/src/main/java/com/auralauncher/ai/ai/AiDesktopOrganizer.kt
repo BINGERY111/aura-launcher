@@ -83,7 +83,7 @@ class AiDesktopOrganizer(
                 json.decodeFromString<AiOrganizePlan>(raw)
             }
             parsed.getOrElse { err ->
-                return Result.failure(IllegalStateException("DeepSeek 生成整理方案失败：${err.message}"))
+                return Result.failure(IllegalStateException("AI 生成整理方案失败：${err.message}"))
             }
         } else {
             buildLocalSmartPlan(instruction, apps, grid)

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
@@ -127,6 +128,7 @@ fun HomeScreen(
     val memos by viewModel.memos.collectAsState()
     val appsByPackage by viewModel.appsByPackage.collectAsState()
     val badgeCounts by viewModel.badgeCounts.collectAsState()
+    val isFlashlightOn by viewModel.systemActions.isFlashlightOn.collectAsState()
     val iconVersion by viewModel.iconVersion.collectAsState()
     val isEditMode by viewModel.isEditMode.collectAsState()
     val currentPageState by viewModel.currentPage.collectAsState()
@@ -141,6 +143,7 @@ fun HomeScreen(
 
     var showQuickApiDialog by remember { mutableStateOf(false) }
     var isDraggingItem by remember { mutableStateOf(false) }
+    var isItemPressActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
         viewModel.setCurrentPage(pagerState.currentPage)
@@ -215,10 +218,14 @@ fun HomeScreen(
                     .pointerInput(settings.doubleTapAction, isEditMode) {
                         detectTapGestures(
                             onDoubleTap = {
-                                if (!isEditMode) viewModel.executeGesture(settings.doubleTapAction, context)
+                                if (!isEditMode && !isItemPressActive && !isDraggingItem) {
+                                    viewModel.executeGesture(settings.doubleTapAction, context)
+                                }
                             },
                             onLongPress = {
-                                viewModel.toggleEditMode(!isEditMode)
+                                if (!isItemPressActive && !isDraggingItem) {
+                                    viewModel.toggleEditMode(!isEditMode)
+                                }
                             }
                         )
                     }
@@ -291,6 +298,7 @@ fun HomeScreen(
                                 PageOneSmartHub(
                                     viewModel = viewModel,
                                     isDefaultLauncher = isDefaultLauncher,
+                                    isFlashlightOn = isFlashlightOn,
                                     isDeepSeekConfigured = aiConfig.isConfigured || aiConfig.usesExternalAssistant,
                                     unreadCount = badgeCounts.values.sum(),
                                     latestMemoTitle = memos.firstOrNull()?.title,
@@ -321,6 +329,7 @@ fun HomeScreen(
                                 widgetHostManager = viewModel.widgetHostManager,
                                 isEditMode = isEditMode,
                                 onDraggingChanged = { dragging -> isDraggingItem = dragging },
+                                onItemPressChanged = { active -> isItemPressActive = active },
                                 onLaunchApp = { pkg, act -> viewModel.launchApp(pkg, act, context) },
                                 onOpenFolder = { folder -> viewModel.openFolder(pageIdx, folder) },
                                 onMoveOrMergeItem = { id, c, r, folderName ->
@@ -554,6 +563,7 @@ private fun AutoUpdatePopupDialog(
 private fun PageOneSmartHub(
     viewModel: LauncherViewModel,
     isDefaultLauncher: Boolean,
+    isFlashlightOn: Boolean,
     isDeepSeekConfigured: Boolean,
     unreadCount: Int,
     latestMemoTitle: String?,
@@ -644,18 +654,33 @@ private fun PageOneSmartHub(
                 )
             }
 
-            // Quick Flashlight & Settings icon pills
+            // Quick Flashlight (bright glowing when ON, dimmed when OFF) & Settings icon pills
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color(0x5512203E))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                        .background(
+                            if (isFlashlightOn) {
+                                Brush.radialGradient(listOf(Color(0xEEFFE082), AuraAmber.copy(alpha = 0.75f)))
+                            } else {
+                                Brush.radialGradient(listOf(Color(0x400E1629), Color(0x400E1629)))
+                            }
+                        )
+                        .border(
+                            width = if (isFlashlightOn) 1.4.dp else 0.7.dp,
+                            color = if (isFlashlightOn) Color(0xFFFFF3C4) else Color.White.copy(alpha = 0.14f),
+                            shape = CircleShape
+                        )
                         .clickable(onClick = onQuickFlashlight),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.FlashlightOn, contentDescription = "手电筒", tint = AuraAmber, modifier = Modifier.size(17.dp))
+                    Icon(
+                        imageVector = if (isFlashlightOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                        contentDescription = if (isFlashlightOn) "关闭手电筒" else "打开手电筒",
+                        tint = if (isFlashlightOn) Color(0xFF2B1800) else Color.White.copy(alpha = 0.36f),
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
                 Box(
                     modifier = Modifier

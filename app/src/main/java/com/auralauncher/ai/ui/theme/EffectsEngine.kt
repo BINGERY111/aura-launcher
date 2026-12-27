@@ -20,10 +20,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
@@ -62,7 +66,10 @@ fun ProvideSharedIconFrameAnimation(
         frameStyle == IconFrameStyle.RAINBOW_PRISM ||
         frameStyle == IconFrameStyle.STARLIGHT_RING
 
-    if (needsSpin) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+
+    if (needsSpin && isResumed) {
         val infinite = rememberInfiniteTransition(label = "sharedFrameSpin")
         val spinState = infinite.animateFloat(
             initialValue = 0f,
@@ -153,7 +160,9 @@ fun DesktopLiveWallpaperLayer(
         }
     }
 
-    val phaseState: State<Float>? = if (animate) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val phaseState: State<Float>? = if (animate && isResumed) {
         val infinite = rememberInfiniteTransition(label = "liveWallpaper")
         infinite.animateFloat(
             initialValue = 0f,
@@ -330,6 +339,8 @@ fun AmbientStarlightLayer(
     modifier: Modifier = Modifier
 ) {
     if (!enabled) return
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    if (!lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return
     val infinite = rememberInfiniteTransition(label = "ambientDust")
     val tState = infinite.animateFloat(
         initialValue = 0f,

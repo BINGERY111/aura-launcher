@@ -1,10 +1,12 @@
 package com.auralauncher.ai
 
 import com.auralauncher.ai.ai.AiToolRegistry
+import com.auralauncher.ai.ai.DeepSeekClient
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.data.PinyinMatcher
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AiOrganizePlan
+import com.auralauncher.ai.model.AiProviderMode
 import com.auralauncher.ai.model.AppGridItem
 import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.DesktopLayout
@@ -117,6 +119,18 @@ class CoreLogicTest {
         assertEquals(3, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 6), showClockHeader = true))
         assertEquals(2, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 5), showClockHeader = true))
         assertEquals(0, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 6), showClockHeader = false))
+    }
+
+    @Test
+    fun defaultAiConfigUsesBuiltinFreePoolWithMaxThinking() {
+        val cfg = AiConfig()
+        assertEquals(AiProviderMode.BUILTIN_FREE, cfg.providerMode)
+        assertEquals(ThinkingDepth.MAX, cfg.thinkingDepth)
+        assertEquals(AiConfig.DEFAULT_FREE_MODEL, cfg.effectiveModel)
+        assertEquals(AiConfig.FREE_KILO_BASE_URL, cfg.effectiveBaseUrl)
+        assertTrue(cfg.isConfigured)
+        assertTrue(cfg.isUsingFreePool)
+        assertTrue(DeepSeekClient.defaultFreeModels().any { it.id == "kilo-auto/free" })
     }
 
     @Test

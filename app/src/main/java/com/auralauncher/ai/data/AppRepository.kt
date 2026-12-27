@@ -215,24 +215,41 @@ class AppRepository(
         }.getOrDefault(false)
     }
 
-    fun openAppInfo(packageName: String) {
+    fun openAppInfo(packageName: String, hostActivity: Context? = null) {
+        val starter = hostActivity ?: context
         runCatching {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                 data = Uri.parse("package:$packageName")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (starter !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
-            context.startActivity(intent)
+            starter.startActivity(intent)
         }
     }
 
-    fun requestUninstall(packageName: String) {
-        runCatching {
-            val intent = Intent(Intent.ACTION_DELETE).apply {
-                data = Uri.parse("package:$packageName")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun requestUninstall(packageName: String, hostActivity: Context? = null): Boolean {
+        val starter = hostActivity ?: context
+        val intents = listOf(
+            Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")),
+            @Suppress("DEPRECATION")
+            Intent(Intent.ACTION_UNINSTALL_PACKAGE, Uri.parse("package:$packageName")).apply {
+                putExtra(Intent.EXTRA_RETURN_RESULT, false)
             }
-            context.startActivity(intent)
+        )
+        for (intent in intents) {
+            val ok = runCatching {
+                if (starter !is android.app.Activity) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                starter.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
         }
+        // Fallback: open app details where user can uninstall directly
+        openAppInfo(packageName, hostActivity)
+        return false
     }
 
     private fun queryUsageMinutesLast7Days(): Map<String, Long> {

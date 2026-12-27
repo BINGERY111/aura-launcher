@@ -190,9 +190,13 @@ fun AiAssistantOverlay(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("灵枢 AI 助手", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = if (aiConfig.isConfigured) "${aiConfig.model} · ${aiConfig.thinkingDepth.displayName}" else "离线快捷模式 · 点右上角配置 DeepSeek",
+                        text = if (aiConfig.isConfigured) {
+                            val lane = if (aiConfig.isUsingFreePool) "免费池" else "API"
+                            "$lane · ${aiConfig.effectiveModel} · ${aiConfig.thinkingDepth.displayName}"
+                        } else "离线快捷模式 · 点右上角配置 API",
                         color = if (aiConfig.isConfigured) AuraMint else AuraAmber,
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1
                     )
                 }
 

@@ -45,9 +45,21 @@ data class RemoteModelInfo(
 )
 
 @Serializable
+enum class AiProviderMode(val displayName: String, val subtitle: String) {
+    BUILTIN_FREE(
+        displayName = "内置免费模型（免 API Key）",
+        subtitle = "来自 dsh-our-free-model 的 Kilo 公共免费池，开箱即用，默认最高思考，可自由切换模型"
+    ),
+    CUSTOM_API(
+        displayName = "自定义 API Key（DeepSeek / OpenAI 兼容）",
+        subtitle = "使用你自己的 DeepSeek 官方、硅基流动、千问或 Gemini API Key"
+    )
+}
+
+@Serializable
 enum class AssistantMode(val displayName: String, val subtitle: String) {
     AURA_BUILTIN(
-        displayName = "灵枢内置 AI (DeepSeek/API)",
+        displayName = "灵枢内置 AI（免费模型 / 自定义 API）",
         subtitle = "支持直接整理桌面、读未读通知、25 项系统指令与思考深度调节"
     ),
     SYSTEM_ASSISTANT(
@@ -71,20 +83,35 @@ data class ExternalAssistantApp(
 @Serializable
 data class AiConfig(
     val assistantMode: AssistantMode = AssistantMode.AURA_BUILTIN,
+    val providerMode: AiProviderMode = AiProviderMode.BUILTIN_FREE,
+    val freeModel: String = DEFAULT_FREE_MODEL,
     val externalAssistantPackage: String = "",
     val externalAssistantLabel: String = "",
     val apiKey: String = "",
     val baseUrl: String = "https://api.deepseek.com",
     val model: String = "deepseek-chat",
-    val thinkingDepth: ThinkingDepth = ThinkingDepth.AUTO,
+    val thinkingDepth: ThinkingDepth = ThinkingDepth.MAX,
     val systemPromptExtra: String = "",
     val enableTts: Boolean = true,
     val continuousConversation: Boolean = false,
     val speechLanguage: String = "zh-CN",
     val temperature: Float = 0.4f
 ) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank()
+    val isUsingFreePool: Boolean get() = providerMode == AiProviderMode.BUILTIN_FREE
+    val effectiveBaseUrl: String
+        get() = if (isUsingFreePool) FREE_KILO_BASE_URL else baseUrl.trim().ifBlank { "https://api.deepseek.com" }
+    val effectiveModel: String
+        get() = if (isUsingFreePool) freeModel.trim().ifBlank { DEFAULT_FREE_MODEL } else model.trim().ifBlank { "deepseek-chat" }
+    val effectiveApiKey: String
+        get() = if (isUsingFreePool) "" else apiKey.trim()
+    val isConfigured: Boolean
+        get() = isUsingFreePool || (apiKey.isNotBlank() && baseUrl.isNotBlank())
     val usesExternalAssistant: Boolean get() = assistantMode != AssistantMode.AURA_BUILTIN
+
+    companion object {
+        const val FREE_KILO_BASE_URL = "https://ai-gateway.kilo.ai/api/v1"
+        const val DEFAULT_FREE_MODEL = "kilo-auto/free"
+    }
 }
 
 enum class ChatRole {

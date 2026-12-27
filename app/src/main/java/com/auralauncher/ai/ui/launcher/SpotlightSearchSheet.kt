@@ -2,15 +2,19 @@ package com.auralauncher.ai.ui.launcher
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -48,9 +52,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.system.ContactMatch
@@ -58,21 +66,51 @@ import com.auralauncher.ai.ui.theme.AiGlowPillSurface
 import com.auralauncher.ai.ui.theme.AuraCyan
 import com.auralauncher.ai.ui.theme.GlassSurface
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SpotlightSearchSheet(
     viewModel: LauncherViewModel,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val settings by viewModel.settings.collectAsState()
     val badgeCounts by viewModel.badgeCounts.collectAsState()
     val iconVersion by viewModel.iconVersion.collectAsState()
 
     var query by remember { mutableStateOf("") }
+    var dismissing by remember { mutableStateOf(false) }
+    var sawImeVisible by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val noIndicationSource = remember { MutableInteractionSource() }
+
+    fun dismissNow() {
+        if (dismissing) return
+        dismissing = true
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        onDismiss()
+    }
 
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        runCatching {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    // 1-Swipe Back Support: once the IME opens, if the user swipes back once to hide the keyboard,
+    // immediately dismiss Spotlight too so it never takes 2 left-swipes!
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    LaunchedEffect(imeVisible) {
+        if (imeVisible) {
+            sawImeVisible = true
+        } else if (sawImeVisible && !dismissing) {
+            dismissNow()
+        }
     }
 
     val matchedApps = remember(query) {
@@ -98,13 +136,25 @@ fun SpotlightSearchSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xE8070C18))
+            .clickable(
+                interactionSource = noIndicationSource,
+                indication = null,
+                onClick = { dismissNow() }
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             AiGlowPillSurface(
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
                 shape = RoundedCornerShape(26.dp)
             ) {
                 Row(
@@ -113,9 +163,16 @@ fun SpotlightSearchSheet(
                 ) {
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = AuraCyan)
                     Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.weight(1f)) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
-                            Text("搜应用 / 拼音 / 联系人 / 算式 / 问 AI...", color = Color.White.copy(alpha = 0.5f), fontSize = 14.5.sp)
+                            Text(
+                                text = "搜索应用或问 AI...",
+                                color = Color.White.copy(alpha = 0.5f),
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         BasicTextField(
                             value = query,
@@ -128,11 +185,13 @@ fun SpotlightSearchSheet(
                                 onSearch = {
                                     val first = matchedApps.firstOrNull()
                                     if (first != null) {
+                                        dismissNow()
                                         viewModel.launchApp(first.packageName, first.activityName, context)
                                     } else if (query.isNotBlank()) {
-                                        onDismiss()
+                                        val prompt = query
+                                        dismissNow()
                                         viewModel.openAiOverlay(autoListen = false)
-                                        viewModel.aiOrchestrator.submitUserMessage(query)
+                                        viewModel.aiOrchestrator.submitUserMessage(prompt)
                                     }
                                 }
                             ),
@@ -140,7 +199,7 @@ fun SpotlightSearchSheet(
                         )
                     }
                     IconButton(onClick = {
-                        if (query.isNotEmpty()) query = "" else onDismiss()
+                        if (query.isNotEmpty()) query = "" else dismissNow()
                     }) {
                         Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = Color.White)
                     }
@@ -152,7 +211,14 @@ fun SpotlightSearchSheet(
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 24.dp),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { dismissNow() }
+                    )
             ) {
                 if (mathResult != null) {
                     item {
@@ -199,7 +265,10 @@ fun SpotlightSearchSheet(
                                         badgeCount = badgeCounts[app.packageName] ?: 0,
                                         showAddToHome = true,
                                         appRepository = viewModel.appRepository,
-                                        onClick = { viewModel.launchApp(app.packageName, app.activityName, context) },
+                                        onClick = {
+                                            dismissNow()
+                                            viewModel.launchApp(app.packageName, app.activityName, context)
+                                        },
                                         onAddToHome = { viewModel.addAppToCurrentPage(app) },
                                         onPinToDock = { viewModel.pinToDock(app) },
                                         onHideApp = { viewModel.hideApp(app) }
@@ -220,7 +289,7 @@ fun SpotlightSearchSheet(
                             tint = Color(0x88111B32),
                             modifier = Modifier.fillMaxWidth().clickable {
                                 viewModel.systemActions.dialOrCall(c.phone, directCall = false)
-                                onDismiss()
+                                dismissNow()
                             }
                         ) {
                             Row(
@@ -246,7 +315,7 @@ fun SpotlightSearchSheet(
                             tint = Color(0xAA17264A),
                             modifier = Modifier.fillMaxWidth().clickable {
                                 val prompt = query
-                                onDismiss()
+                                dismissNow()
                                 viewModel.openAiOverlay(autoListen = false)
                                 viewModel.aiOrchestrator.submitUserMessage(prompt)
                             }
@@ -257,7 +326,7 @@ fun SpotlightSearchSheet(
                             ) {
                                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraCyan)
                                 Spacer(Modifier.width(12.dp))
-                                Text("交给灵枢 DeepSeek AI：“$query”", color = Color.White, fontSize = 14.5.sp)
+                                Text("交给灵枢 AI：“$query”", color = Color.White, fontSize = 14.5.sp)
                             }
                         }
                     }
@@ -267,7 +336,7 @@ fun SpotlightSearchSheet(
                             tint = Color(0x77111B32),
                             modifier = Modifier.fillMaxWidth().clickable {
                                 viewModel.systemActions.webSearch(query)
-                                onDismiss()
+                                dismissNow()
                             }
                         ) {
                             Row(
@@ -280,6 +349,20 @@ fun SpotlightSearchSheet(
                             }
                         }
                     }
+                }
+
+                // Tappable empty space below search results (between quick apps & keyboard)
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { dismissNow() }
+                            )
+                    )
                 }
             }
         }

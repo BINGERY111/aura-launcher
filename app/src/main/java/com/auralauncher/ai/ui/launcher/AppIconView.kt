@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -417,6 +418,7 @@ fun AppContextDropdownMenu(
     onRemoveFromDock: (() -> Unit)? = null,
     onHideApp: (() -> Unit)? = null
 ) {
+    val hostContext = LocalContext.current
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss
@@ -474,7 +476,7 @@ fun AppContextDropdownMenu(
                 leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
                 onClick = {
                     onDismiss()
-                    appRepository.openAppInfo(appInfo.packageName)
+                    appRepository.openAppInfo(appInfo.packageName, hostContext)
                 }
             )
             if (!appInfo.isSystemApp) {
@@ -489,7 +491,7 @@ fun AppContextDropdownMenu(
                     },
                     onClick = {
                         onDismiss()
-                        appRepository.requestUninstall(appInfo.packageName)
+                        appRepository.requestUninstall(appInfo.packageName, hostContext)
                     }
                 )
             }

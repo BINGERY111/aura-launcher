@@ -13,6 +13,11 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -67,11 +72,49 @@ class SystemActionExecutor(
     private val desktopRepository: DesktopRepository,
     private val settingsRepository: SettingsRepository
 ) {
+    private val _isFlashlightOn = MutableStateFlow(false)
+    val isFlashlightOn: StateFlow<Boolean> = _isFlashlightOn.asStateFlow()
+
     @Volatile
     private var flashlightOn = false
 
     @Volatile
+    private var backFlashCameraId: String? = null
+
+    @Volatile
     var latestAssistStructureText: String = ""
+
+    init {
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val camId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+            backFlashCameraId = camId
+            cm.registerTorchCallback(
+                object : CameraManager.TorchCallback() {
+                    override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+                        if (backFlashCameraId == null || cameraId == backFlashCameraId) {
+                            flashlightOn = enabled
+                            _isFlashlightOn.value = enabled
+                        }
+                    }
+
+                    override fun onTorchModeUnavailable(cameraId: String) {
+                        if (cameraId == backFlashCameraId) {
+                            flashlightOn = false
+                            _isFlashlightOn.value = false
+                        }
+                    }
+                },
+                Handler(Looper.getMainLooper())
+            )
+        }
+    }
 
     fun isDefaultLauncherFast(): Boolean {
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
@@ -396,7 +439,9 @@ class SystemActionExecutor(
 
             val target = enabled ?: !flashlightOn
             cm.setTorchMode(cameraId, target)
+            backFlashCameraId = cameraId
             flashlightOn = target
+            _isFlashlightOn.value = target
             true to if (target) "已打开手电筒" else "已关闭手电筒"
         }.getOrElse {
             false to "手电筒操作失败: ${it.message}"

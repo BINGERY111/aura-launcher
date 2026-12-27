@@ -112,8 +112,10 @@ fun AiOrganizerSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("AI 智能整理桌面", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (aiConfig.isConfigured) "由 ${aiConfig.model} 强力驱动 · 自动保留小组件与回滚快照"
-                        else "当前为离线智能引擎 · 在设置填入 DeepSeek API 可解锁任意自然语言定制",
+                        if (aiConfig.isConfigured) {
+                            val lane = if (aiConfig.isUsingFreePool) "免费池 · ${aiConfig.effectiveModel}" else aiConfig.effectiveModel
+                            "由 $lane 驱动 · 保护首页组件与回滚快照"
+                        } else "当前为离线智能引擎 · 在设置选择免费模型或填写 API",
                         color = if (aiConfig.isConfigured) AuraMint else AuraAmber,
                         fontSize = 11.sp
                     )

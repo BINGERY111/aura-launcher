@@ -167,7 +167,7 @@ class AiAgentOrchestrator(
                             list.map { m ->
                                 if (m.id == assistantMsgId) {
                                     m.copy(
-                                        text = "请求 DeepSeek 出错：${err.message ?: "网络异常"}",
+                                        text = "请求 AI 模型出错：${err.message ?: "网络异常"}",
                                         isStreaming = false
                                     )
                                 } else m

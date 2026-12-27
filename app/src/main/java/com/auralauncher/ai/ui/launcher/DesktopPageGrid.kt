@@ -88,7 +88,6 @@ import com.auralauncher.ai.ui.theme.AuraCoral
 import com.auralauncher.ai.ui.theme.AuraCyan
 import com.auralauncher.ai.ui.theme.AuraMint
 import com.auralauncher.ai.ui.theme.AuraViolet
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -122,6 +121,7 @@ fun DesktopPageGrid(
     widgetHostManager: WidgetHostManager,
     isEditMode: Boolean,
     onDraggingChanged: (Boolean) -> Unit,
+    onItemPressChanged: (Boolean) -> Unit = {},
     onLaunchApp: (String, String) -> Unit,
     onOpenFolder: (FolderGridItem) -> Unit,
     onMoveOrMergeItem: (itemId: String, targetCol: Int, targetRow: Int, suggestedFolderName: String) -> Unit,
@@ -156,7 +156,10 @@ fun DesktopPageGrid(
     val latestAppsByPkg by rememberUpdatedState(appsByPackage)
 
     DisposableEffect(page.id) {
-        onDispose { onDraggingChanged(false) }
+        onDispose {
+            onItemPressChanged(false)
+            onDraggingChanged(false)
+        }
     }
 
     val draggingItem = remember(page.items, draggingItemId) {
@@ -367,49 +370,48 @@ fun DesktopPageGrid(
                 label = "stickyPullY"
             )
 
-            // CRITICAL FIX:
-            // 1. Key pointerInput ONLY on item.id & geometry — NEVER on isEditMode so active drag NEVER gets killed mid-flight!
-            // 2. Consume `down` so parent HomeScreen's detectTapGestures(onLongPress) NEVER toggles EditMode while holding an icon!
+            // CRITICAL v1.5.0 FIX:
+            // Previously used `withTimeout(holdMs)` catching `kotlinx.coroutines.TimeoutCancellationException`.
+            // Jetpack Compose's AwaitPointerEventScope.withTimeout throws `PointerEventTimeoutCancellationException`
+            // (NOT kotlinx TimeoutCancellationException!), so EVERY long-press silently cancelled before drag started!
+            // Using `withTimeoutOrNull(holdMs)` cleanly returns null on timeout to activate drag reliably every time.
+            // We also avoid consuming `down` during the hold window so HorizontalPager & vertical drawer swipes
+            // stay 100% fluid, while `onItemPressChanged(true)` prevents HomeScreen's blank-space long-press from firing.
             val unifiedGestureMod = if (item !is WidgetGridItem || isEditMode) {
                 Modifier.pointerInput(item.id, item.col, item.row, pageIndex, cellWidthPx, cellHeightPx) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = true)
-                        // Consume down so parent wallpaper long-press does NOT fire on icons!
-                        // (HorizontalPager & vertical drag detectors use requireUnconsumed=false so swipes still work seamlessly!)
-                        down.consume()
-
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
                         val slop = viewConfiguration.touchSlop
-                        val holdMs = if (latestIsEditMode) 150L else 280L
+                        val holdMs = if (latestIsEditMode) 140L else 260L
 
                         pressedItemId = item.id
-                        var triggeredLongPress = false
+                        onItemPressChanged(true)
                         var movedBeforeLongPress = false
                         var liftedBeforeLongPress = false
 
-                        try {
-                            withTimeout(holdMs) {
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
-                                    if (ch == null || !ch.pressed) {
-                                        liftedBeforeLongPress = true
-                                        break
-                                    }
-                                    val dist = hypot(ch.position.x - startPos.x, ch.position.y - startPos.y)
-                                    if (dist > slop) {
-                                        movedBeforeLongPress = true
-                                        break
-                                    }
+                        val finishedBeforeTimeout = withTimeoutOrNull(holdMs) {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                                if (ch == null || !ch.pressed) {
+                                    liftedBeforeLongPress = true
+                                    break
+                                }
+                                val dist = hypot(ch.position.x - startPos.x, ch.position.y - startPos.y)
+                                if (dist > slop) {
+                                    movedBeforeLongPress = true
+                                    break
                                 }
                             }
-                        } catch (_: TimeoutCancellationException) {
-                            triggeredLongPress = true
+                            true
                         }
+                        val triggeredLongPress = finishedBeforeTimeout == null
 
                         pressedItemId = null
 
-                        if (liftedBeforeLongPress && !movedBeforeLongPress) {
+                        if (liftedBeforeLongPress && !movedBeforeLongPress && !triggeredLongPress) {
+                            onItemPressChanged(false)
                             if (!latestIsEditMode) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 when (item) {
@@ -427,6 +429,7 @@ fun DesktopPageGrid(
 
                         if (!triggeredLongPress) {
                             // User swiped immediately — let HorizontalPager / vertical drawer handle smoothly
+                            onItemPressChanged(false)
                             return@awaitEachGesture
                         }
 
@@ -511,6 +514,7 @@ fun DesktopPageGrid(
                             isBetweenSlots = false
                             hoveredCell = null
                             topDropAction = TopDropAction.NONE
+                            onItemPressChanged(false)
                             onDraggingChanged(false)
 
                             if (maxDragDist < slop * 1.6f && !latestIsEditMode) {

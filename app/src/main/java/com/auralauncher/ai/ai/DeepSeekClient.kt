@@ -12,6 +12,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -67,6 +68,74 @@ class DeepSeekClient {
             .removeSuffix("/chat/completions")
             .trimEnd('/')
         return if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
+    }
+
+    /**
+     * Fetches the live unauthenticated free model pool from Kilo AI public gateway
+     * (from dsh-our-free-model src/kilo.js) — zero API key, zero login required.
+     * Falls back gracefully to the curated live-verified free list when offline.
+     */
+    suspend fun fetchFreeModels(): Result<List<RemoteModelInfo>> = withContext(Dispatchers.IO) {
+        val result = runCatching {
+            val req = Request.Builder()
+                .url("${AiConfig.FREE_KILO_BASE_URL}/models")
+                .addHeader("Accept", "application/json")
+                .addHeader("HTTP-Referer", "https://kilo.ai/")
+                .addHeader("X-Title", "Aura Launcher")
+                .get()
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("拉取免费模型列表失败 (HTTP ${resp.code})")
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val dataArr = root["data"]?.jsonArray
+                    ?: throw IllegalStateException("免费网关返回格式异常")
+
+                val live = dataArr.mapNotNull { elem ->
+                    val obj = elem.jsonObject
+                    val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (id.isEmpty()) return@mapNotNull null
+                    val isFree = obj["isFree"]?.jsonPrimitive?.booleanOrNull == true ||
+                        id.endsWith(":free") || id.endsWith("-free") || id == "kilo-auto/free" || id == "openrouter/free"
+                    if (!isFree) return@mapNotNull null
+                    // Exclude audio/music generation and tool-only non-chat endpoints
+                    val lower = id.lowercase()
+                    if (lower.contains("lyria") || lower.contains("toolcall")) return@mapNotNull null
+                    val name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val params = obj["supported_parameters"]?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?.toSet().orEmpty()
+                    val supportsReasoning = "reasoning" in params || "reasoning_effort" in params ||
+                        lower.contains("reason") || lower.contains("free")
+                    val tag = when (id) {
+                        "kilo-auto/free" -> "推荐自动路由 · 免费"
+                        "openrouter/free" -> "免费路由 · 多模型"
+                        else -> if (name.isNotBlank()) "免费 · ${name.take(22)}" else "公共免费"
+                    }
+                    RemoteModelInfo(
+                        id = id,
+                        ownedBy = "kilo-free",
+                        tag = tag,
+                        isThinkingCapable = supportsReasoning
+                    )
+                }.distinctBy { it.id }
+
+                val ordered = live.sortedWith(
+                    compareByDescending<RemoteModelInfo> { it.id == "kilo-auto/free" }
+                        .thenByDescending { it.id == "openrouter/free" }
+                        .thenByDescending { it.id.contains("deepseek", ignoreCase = true) }
+                        .thenByDescending { it.id.contains("nemotron-3.5-super", ignoreCase = true) }
+                        .thenByDescending { it.id.contains("flint", ignoreCase = true) }
+                        .thenByDescending { it.id.contains("solar", ignoreCase = true) }
+                        .thenBy { it.id.lowercase() }
+                )
+                ordered.ifEmpty { defaultFreeModels() }
+            }
+        }
+        if (result.isSuccess) result else Result.success(defaultFreeModels())
     }
 
     /**
@@ -137,11 +206,12 @@ class DeepSeekClient {
         )
     }
 
-    private fun JsonObjectBuilder.applyDeepSeekThinkingParams(
+    private fun JsonObjectBuilder.applyThinkingParams(
         config: AiConfig,
-        includeExtraThinkingParams: Boolean
+        includeExtraThinkingParams: Boolean,
+        reasoningEffortOverride: String? = null
     ) {
-        val modelLower = config.model.lowercase()
+        val modelLower = config.effectiveModel.lowercase()
         val inherentlyReasoner = modelLower.contains("reasoner") || modelLower.contains("-r1")
         val thinkingActive = when (config.thinkingDepth) {
             ThinkingDepth.OFF -> false
@@ -150,11 +220,28 @@ class DeepSeekClient {
         }
 
         // Per DeepSeek API protocol: omit temperature when thinking mode is active
-        if (!thinkingActive) {
+        if (!thinkingActive && !config.isUsingFreePool) {
             put("temperature", config.temperature.toDouble())
         }
 
         if (!includeExtraThinkingParams) return
+
+        if (config.isUsingFreePool) {
+            // Kilo AI unified reasoning object (documented in dsh-our-free-model src/effort.js & docs/features.md)
+            val effort = reasoningEffortOverride ?: when (config.thinkingDepth) {
+                ThinkingDepth.AUTO -> "high"
+                ThinkingDepth.OFF -> "none"
+                ThinkingDepth.LOW -> "low"
+                ThinkingDepth.HIGH -> "high"
+                ThinkingDepth.MAX -> "high"
+            }
+            if (effort == "none") {
+                put("reasoning", buildJsonObject { put("enabled", false) })
+            } else {
+                put("reasoning", buildJsonObject { put("effort", effort) })
+            }
+            return
+        }
 
         when (config.thinkingDepth) {
             ThinkingDepth.AUTO -> {
@@ -179,6 +266,19 @@ class DeepSeekClient {
         }
     }
 
+    private fun Request.Builder.applyProviderHeaders(config: AiConfig, accept: String): Request.Builder {
+        addHeader("Content-Type", "application/json")
+        addHeader("Accept", accept)
+        if (config.isUsingFreePool) {
+            // Standard public attribution headers for Kilo free gateway (no auth/key required)
+            addHeader("HTTP-Referer", "https://kilo.ai/")
+            addHeader("X-Title", "Aura Launcher")
+        } else {
+            addHeader("Authorization", "Bearer ${config.effectiveApiKey}")
+        }
+        return this
+    }
+
     suspend fun streamChatCompletion(
         config: AiConfig,
         messages: JsonArray,
@@ -189,7 +289,7 @@ class DeepSeekClient {
         val firstTry = executeStreamOnce(config, messages, tools, includeThinkingParams = true, onContentDelta, onReasoningDelta)
         if (firstTry.isFailure && config.thinkingDepth != ThinkingDepth.AUTO) {
             val msg = firstTry.exceptionOrNull()?.message.orEmpty()
-            // Graceful fallback for third-party gateways that don't yet support DeepSeek thinking/reasoning_effort fields
+            // Graceful fallback when a free-pool or third-party model rejects reasoning/thinking fields
             if (msg.contains("HTTP 400") || msg.contains("HTTP 422")) {
                 return@withContext executeStreamOnce(config, messages, tools, includeThinkingParams = false, onContentDelta, onReasoningDelta)
             }
@@ -205,13 +305,16 @@ class DeepSeekClient {
         onContentDelta: (String) -> Unit,
         onReasoningDelta: (String) -> Unit
     ): Result<LlmTurnResponse> = runCatching {
-        require(config.apiKey.isNotBlank()) { "尚未配置 DeepSeek API Key，请先在设置中填写" }
+        if (!config.isUsingFreePool) {
+            require(config.effectiveApiKey.isNotBlank()) { "尚未配置 API Key，请先在设置中填写或切换回内置免费模型" }
+        }
 
+        val activeModel = config.effectiveModel
         val bodyObj = buildJsonObject {
-            put("model", config.model.ifBlank { "deepseek-chat" })
+            put("model", activeModel)
             put("messages", messages)
             put("stream", true)
-            applyDeepSeekThinkingParams(config, includeExtraThinkingParams = includeThinkingParams)
+            applyThinkingParams(config, includeExtraThinkingParams = includeThinkingParams)
             if (tools != null && tools.isNotEmpty()) {
                 put("tools", tools)
                 put("tool_choice", "auto")
@@ -219,17 +322,15 @@ class DeepSeekClient {
         }
 
         val req = Request.Builder()
-            .url(resolveChatEndpoint(config.baseUrl))
-            .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
-            .addHeader("Content-Type", "application/json")
-            .addHeader("Accept", "text/event-stream")
+            .url(resolveChatEndpoint(config.effectiveBaseUrl))
+            .applyProviderHeaders(config, accept = "text/event-stream")
             .post(bodyObj.toString().toRequestBody(jsonMediaType))
             .build()
 
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val errBody = resp.body?.string()?.take(500).orEmpty()
-                throw IllegalStateException("API 请求失败 (HTTP ${resp.code}): $errBody")
+                throw IllegalStateException("模型请求失败 (HTTP ${resp.code}): $errBody")
             }
 
             val body = resp.body ?: throw IllegalStateException("API 返回空响应体")
@@ -239,12 +340,21 @@ class DeepSeekClient {
             val tcId = HashMap<Int, StringBuilder>()
             val tcName = HashMap<Int, StringBuilder>()
             val tcArgs = HashMap<Int, StringBuilder>()
+            val nonSseBuffer = StringBuilder()
+            var sawSseLine = false
 
             BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
                     val trimmed = line?.trim().orEmpty()
-                    if (trimmed.isEmpty() || !trimmed.startsWith("data:")) continue
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+                    if (!trimmed.startsWith("data:")) {
+                        if (!sawSseLine && nonSseBuffer.length < 200_000) {
+                            nonSseBuffer.append(trimmed).append('\n')
+                        }
+                        continue
+                    }
+                    sawSseLine = true
                     val payload = trimmed.removePrefix("data:").trim()
                     if (payload == "[DONE]") break
 
@@ -260,11 +370,12 @@ class DeepSeekClient {
                             onContentDelta(chunk)
                         }
                     }
-                    delta["reasoning_content"]?.jsonPrimitive?.contentOrNull?.let { rChunk ->
-                        if (rChunk.isNotEmpty()) {
-                            reasoningSb.append(rChunk)
-                            onReasoningDelta(rChunk)
-                        }
+                    // Support BOTH DeepSeek ("reasoning_content") and Kilo/OpenRouter ("reasoning") fields!
+                    val rChunk = delta["reasoning_content"]?.jsonPrimitive?.contentOrNull
+                        ?: delta["reasoning"]?.jsonPrimitive?.contentOrNull
+                    if (!rChunk.isNullOrEmpty()) {
+                        reasoningSb.append(rChunk)
+                        onReasoningDelta(rChunk)
                     }
 
                     delta["tool_calls"]?.jsonArray?.forEach { tcElem ->
@@ -281,6 +392,23 @@ class DeepSeekClient {
                             tcArgs.getOrPut(idx) { StringBuilder() }.append(argPart)
                         }
                     }
+                }
+            }
+
+            // Fallback: upstream returned a single JSON document instead of SSE frames
+            if (!sawSseLine && nonSseBuffer.isNotBlank()) {
+                val root = runCatching { json.parseToJsonElement(nonSseBuffer.toString()).jsonObject }.getOrNull()
+                val msg = root?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+                val text = msg?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val reasoning = msg?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
+                    ?: msg?.get("reasoning")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (reasoning.isNotEmpty()) {
+                    reasoningSb.append(reasoning)
+                    onReasoningDelta(reasoning)
+                }
+                if (text.isNotEmpty()) {
+                    contentSb.append(text)
+                    onContentDelta(text)
                 }
             }
 
@@ -322,14 +450,18 @@ class DeepSeekClient {
         userPrompt: String,
         includeThinkingParams: Boolean
     ): Result<String> = runCatching {
-        require(config.apiKey.isNotBlank()) { "尚未配置 DeepSeek API Key" }
-        val isReasoner = config.model.contains("reasoner", ignoreCase = true) ||
+        if (!config.isUsingFreePool) {
+            require(config.effectiveApiKey.isNotBlank()) { "尚未配置 API Key" }
+        }
+        val activeModel = config.effectiveModel
+        val isReasoner = config.isUsingFreePool ||
+            activeModel.contains("reasoner", ignoreCase = true) ||
             config.thinkingDepth in setOf(ThinkingDepth.LOW, ThinkingDepth.HIGH, ThinkingDepth.MAX)
 
         val bodyObj = buildJsonObject {
-            put("model", config.model.ifBlank { "deepseek-chat" })
+            put("model", activeModel)
             put("stream", false)
-            applyDeepSeekThinkingParams(config.copy(temperature = 0.2f), includeExtraThinkingParams = includeThinkingParams)
+            applyThinkingParams(config.copy(temperature = 0.2f), includeExtraThinkingParams = includeThinkingParams)
             if (!isReasoner) {
                 put("response_format", buildJsonObject { put("type", "json_object") })
             }
@@ -346,16 +478,15 @@ class DeepSeekClient {
         }
 
         val req = Request.Builder()
-            .url(resolveChatEndpoint(config.baseUrl))
-            .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
-            .addHeader("Content-Type", "application/json")
+            .url(resolveChatEndpoint(config.effectiveBaseUrl))
+            .applyProviderHeaders(config, accept = "application/json")
             .post(bodyObj.toString().toRequestBody(jsonMediaType))
             .build()
 
         client.newCall(req).execute().use { resp ->
             val rawBody = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IllegalStateException("API 请求失败 (HTTP ${resp.code}): ${rawBody.take(400)}")
+                throw IllegalStateException("模型请求失败 (HTTP ${resp.code}): ${rawBody.take(400)}")
             }
             val root = json.parseToJsonElement(rawBody).jsonObject
             val content = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
@@ -368,10 +499,13 @@ class DeepSeekClient {
 
     suspend fun testConnection(config: AiConfig): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            require(config.apiKey.isNotBlank()) { "请先输入 API Key" }
+            if (!config.isUsingFreePool) {
+                require(config.effectiveApiKey.isNotBlank()) { "请先输入 API Key" }
+            }
+            val activeModel = config.effectiveModel
             val bodyObj = buildJsonObject {
-                put("model", config.model.ifBlank { "deepseek-chat" })
-                put("max_tokens", 24)
+                put("model", activeModel)
+                put("max_tokens", 96)
                 put("messages", buildJsonArray {
                     add(buildJsonObject {
                         put("role", "user")
@@ -380,9 +514,8 @@ class DeepSeekClient {
                 })
             }
             val req = Request.Builder()
-                .url(resolveChatEndpoint(config.baseUrl))
-                .addHeader("Authorization", "Bearer ${config.apiKey.trim()}")
-                .addHeader("Content-Type", "application/json")
+                .url(resolveChatEndpoint(config.effectiveBaseUrl))
+                .applyProviderHeaders(config, accept = "application/json")
                 .post(bodyObj.toString().toRequestBody(jsonMediaType))
                 .build()
 
@@ -397,7 +530,8 @@ class DeepSeekClient {
                         ?.get("message")?.jsonObject
                         ?.get("content")?.jsonPrimitive?.contentOrNull
                 }.getOrNull().orEmpty()
-                "连接成功 (${config.model} · ${config.thinkingDepth.displayName}): ${reply.take(40).ifBlank { "OK" }}"
+                val lane = if (config.isUsingFreePool) "免费池" else "自定义API"
+                "连接成功 [$lane] ($activeModel · ${config.thinkingDepth.displayName}): ${reply.take(40).ifBlank { "OK" }}"
             }
         }
     }
@@ -415,6 +549,15 @@ class DeepSeekClient {
     }
 
     companion object {
+        fun defaultFreeModels(): List<RemoteModelInfo> = listOf(
+            RemoteModelInfo("kilo-auto/free", "kilo-free", "推荐自动路由 · 免费思考", isThinkingCapable = true),
+            RemoteModelInfo("openrouter/free", "kilo-free", "免费路由 · 多模型切换", isThinkingCapable = true),
+            RemoteModelInfo("upstage/solar-mini-4-5-free", "kilo-free", "Solar Mini 4.5 · 免费", isThinkingCapable = true),
+            RemoteModelInfo("recursive/flint-v1.1:free", "kilo-free", "Flint 1.1 · 免费推理", isThinkingCapable = true),
+            RemoteModelInfo("nvidia/nemotron-3.5-super-vl:free", "kilo-free", "Nemotron 3.5 Super · 免费", isThinkingCapable = true),
+            RemoteModelInfo("nvidia/nemotron-3.5-lightning:free", "kilo-free", "Nemotron 3.5 Lightning · 免费", isThinkingCapable = true)
+        )
+
         fun buildAssistantToolCallMessage(
             content: String,
             toolCalls: List<LlmToolCall>,
