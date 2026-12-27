@@ -1,0 +1,349 @@
+package com.auralauncher.ai.ui.launcher
+
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.auralauncher.ai.AuraApplication
+import com.auralauncher.ai.model.AiConfig
+import com.auralauncher.ai.model.AppInfo
+import com.auralauncher.ai.model.FolderGridItem
+import com.auralauncher.ai.model.OrganizePreviewState
+import com.auralauncher.ai.model.SwipeAction
+import com.auralauncher.ai.model.ThinkingDepth
+import com.auralauncher.ai.system.AuraNotificationListener
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class OpenFolderRef(
+    val pageIndex: Int,
+    val folderId: String
+)
+
+sealed interface LauncherUiEvent {
+    data class ShowToast(val message: String) : LauncherUiEvent
+    data class LaunchWidgetBind(val appWidgetId: Int, val provider: AppWidgetProviderInfo, val pageIndex: Int) : LauncherUiEvent
+    data class LaunchWidgetConfigure(val appWidgetId: Int, val provider: AppWidgetProviderInfo, val pageIndex: Int) : LauncherUiEvent
+    data object RequestPrivacyAuth : LauncherUiEvent
+    data class OpenSettings(val initialSection: Int = -1) : LauncherUiEvent
+    data class RequestAudioPermissionAndListen(val openOverlay: Boolean) : LauncherUiEvent
+}
+
+class LauncherViewModel : ViewModel() {
+
+    val app: AuraApplication = AuraApplication.instance
+    val appRepository = app.appRepository
+    val desktopRepository = app.desktopRepository
+    val settingsRepository = app.settingsRepository
+    val iconPackManager = app.iconPackManager
+    val widgetHostManager = app.widgetHostManager
+    val systemActions = app.systemActions
+    val gitHubUpdater = app.gitHubUpdater
+    val deepSeekClient = app.deepSeekClient
+    val aiOrchestrator = app.aiOrchestrator
+    val desktopOrganizer = app.desktopOrganizer
+    val voiceController = app.voiceController
+
+    val apps = appRepository.apps
+    val appsByPackage = appRepository.appsByPackage
+    val layout = desktopRepository.layout
+    val snapshots = desktopRepository.snapshots
+    val settings = settingsRepository.settings
+    val aiConfig = settingsRepository.aiConfig
+    val memos = settingsRepository.memos
+    val iconVersion = iconPackManager.iconVersion
+    val badgeCounts = AuraNotificationListener.badgeCounts
+    val activeNotifications = AuraNotificationListener.notifications
+    val updateState = gitHubUpdater.state
+    val organizePreview: StateFlow<OrganizePreviewState?> = aiOrchestrator.organizePreview
+
+    private val _currentPage = MutableStateFlow(0)
+    val currentPage: StateFlow<Int> = _currentPage.asStateFlow()
+
+    private val _isEditMode = MutableStateFlow(false)
+    val isEditMode: StateFlow<Boolean> = _isEditMode.asStateFlow()
+
+    private val _showAppDrawer = MutableStateFlow(false)
+    val showAppDrawer: StateFlow<Boolean> = _showAppDrawer.asStateFlow()
+
+    private val _showSpotlight = MutableStateFlow(false)
+    val showSpotlight: StateFlow<Boolean> = _showSpotlight.asStateFlow()
+
+    private val _showAiOverlay = MutableStateFlow(false)
+    val showAiOverlay: StateFlow<Boolean> = _showAiOverlay.asStateFlow()
+
+    private val _aiAutoListen = MutableStateFlow(false)
+    val aiAutoListen: StateFlow<Boolean> = _aiAutoListen.asStateFlow()
+
+    private val _showOrganizerSheet = MutableStateFlow(false)
+    val showOrganizerSheet: StateFlow<Boolean> = _showOrganizerSheet.asStateFlow()
+
+    private val _isOrganizing = MutableStateFlow(false)
+    val isOrganizing: StateFlow<Boolean> = _isOrganizing.asStateFlow()
+
+    private val _organizerError = MutableStateFlow<String?>(null)
+    val organizerError: StateFlow<String?> = _organizerError.asStateFlow()
+
+    private val _showWidgetPicker = MutableStateFlow(false)
+    val showWidgetPicker: StateFlow<Boolean> = _showWidgetPicker.asStateFlow()
+
+    private val _showPrivacySpace = MutableStateFlow(false)
+    val showPrivacySpace: StateFlow<Boolean> = _showPrivacySpace.asStateFlow()
+
+    private val _openFolder = MutableStateFlow<OpenFolderRef?>(null)
+    val openFolder: StateFlow<OpenFolderRef?> = _openFolder.asStateFlow()
+
+    private val _localOrganizePreview = MutableStateFlow<OrganizePreviewState?>(null)
+    val localOrganizePreview: StateFlow<OrganizePreviewState?> = _localOrganizePreview.asStateFlow()
+
+    private val _events = MutableSharedFlow<LauncherUiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<LauncherUiEvent> = _events.asSharedFlow()
+
+    init {
+        // Silently check GitHub updates once on startup if user configured a GitHub repo
+        viewModelScope.launch {
+            val upd = settings.value.updateConfig
+            if (upd.autoCheckOnStart && upd.repo.isNotBlank()) {
+                gitHubUpdater.checkForUpdates(upd)
+            }
+        }
+    }
+
+    fun setCurrentPage(page: Int) {
+        _currentPage.value = page.coerceAtLeast(0)
+    }
+
+    fun toggleEditMode(enabled: Boolean = !_isEditMode.value) {
+        _isEditMode.value = enabled
+        if (!enabled) {
+            desktopRepository.removeEmptyTrailingPages()
+        }
+    }
+
+    fun openAppDrawer(open: Boolean = true) {
+        _showAppDrawer.value = open
+        if (open) _isEditMode.value = false
+    }
+
+    fun openSpotlight(open: Boolean = true) {
+        _showSpotlight.value = open
+    }
+
+    fun openAiOverlay(autoListen: Boolean = false) {
+        _aiAutoListen.value = autoListen
+        _showAiOverlay.value = true
+        if (autoListen && !voiceController.hasRecordPermission()) {
+            _events.tryEmit(LauncherUiEvent.RequestAudioPermissionAndListen(openOverlay = true))
+        }
+    }
+
+    fun closeAiOverlay() {
+        voiceController.cancelListening()
+        _showAiOverlay.value = false
+    }
+
+    fun openOrganizerSheet(open: Boolean = true) {
+        _organizerError.value = null
+        _showOrganizerSheet.value = open
+    }
+
+    fun openWidgetPicker(open: Boolean = true) {
+        _showWidgetPicker.value = open
+    }
+
+    fun requestOpenPrivacySpace() {
+        val cfg = settings.value
+        if (cfg.privacyPinHash != null || cfg.useBiometricForPrivacy) {
+            _events.tryEmit(LauncherUiEvent.RequestPrivacyAuth)
+        } else {
+            _showPrivacySpace.value = true
+        }
+    }
+
+    fun setPrivacySpaceUnlocked(unlocked: Boolean) {
+        _showPrivacySpace.value = unlocked
+    }
+
+    fun openFolder(pageIndex: Int, folder: FolderGridItem) {
+        _openFolder.value = OpenFolderRef(pageIndex, folder.id)
+    }
+
+    fun closeFolder() {
+        _openFolder.value = null
+    }
+
+    fun onHomeButtonPressed() {
+        _openFolder.value = null
+        _showAppDrawer.value = false
+        _showSpotlight.value = false
+        _showWidgetPicker.value = false
+        _showPrivacySpace.value = false
+        _showOrganizerSheet.value = false
+        _isEditMode.value = false
+        _currentPage.value = 0
+    }
+
+    fun openSettings(initialSection: Int = -1) {
+        _events.tryEmit(LauncherUiEvent.OpenSettings(initialSection))
+    }
+
+    fun launchApp(packageName: String, activityName: String = "", hostActivity: Context? = null) {
+        _openFolder.value = null
+        _showAppDrawer.value = false
+        _showSpotlight.value = false
+        val ok = appRepository.launchApp(packageName, activityName, hostActivity)
+        if (!ok) {
+            _events.tryEmit(LauncherUiEvent.ShowToast("无法启动该应用"))
+        }
+    }
+
+    fun executeGesture(action: SwipeAction) {
+        when (action) {
+            SwipeAction.NONE -> Unit
+            SwipeAction.APP_DRAWER -> openAppDrawer(true)
+            SwipeAction.SEARCH -> openSpotlight(true)
+            SwipeAction.AI_VOICE -> openAiOverlay(autoListen = true)
+            SwipeAction.FLASHLIGHT -> {
+                val (_, msg) = systemActions.toggleFlashlight()
+                _events.tryEmit(LauncherUiEvent.ShowToast(msg))
+            }
+            SwipeAction.SETTINGS -> openSettings()
+        }
+    }
+
+    fun saveQuickDeepSeekKey(apiKey: String, baseUrl: String, model: String, thinkingDepth: ThinkingDepth) {
+        settingsRepository.updateAiConfig {
+            it.copy(
+                apiKey = apiKey.trim(),
+                baseUrl = baseUrl.trim().ifBlank { "https://api.deepseek.com" },
+                model = model.trim().ifBlank { "deepseek-chat" },
+                thinkingDepth = thinkingDepth
+            )
+        }
+        _events.tryEmit(LauncherUiEvent.ShowToast("DeepSeek 配置已加密保存（${model.ifBlank { "deepseek-chat" }} · ${thinkingDepth.displayName}）"))
+    }
+
+    fun addAppToCurrentPage(appInfo: AppInfo) {
+        desktopRepository.addAppToPage(appInfo, _currentPage.value, settings.value.grid)
+        _events.tryEmit(LauncherUiEvent.ShowToast("已将 ${appInfo.label} 添加到桌面"))
+    }
+
+    fun pinToDock(appInfo: AppInfo) {
+        desktopRepository.pinToDock(appInfo.packageName, appInfo.activityName, settings.value.grid.dockSize)
+        _events.tryEmit(LauncherUiEvent.ShowToast("已固定 ${appInfo.label} 到 Dock"))
+    }
+
+    fun hideApp(appInfo: AppInfo) {
+        desktopRepository.setPackageHidden(appInfo.packageName, true)
+        _events.tryEmit(LauncherUiEvent.ShowToast("已将 ${appInfo.label} 隐藏至隐私空间"))
+    }
+
+    fun unhideApp(packageName: String) {
+        desktopRepository.setPackageHidden(packageName, false)
+        _events.tryEmit(LauncherUiEvent.ShowToast("已从隐私空间恢复"))
+    }
+
+    fun requestAddWidget(provider: AppWidgetProviderInfo) {
+        _showWidgetPicker.value = false
+        val widgetId = widgetHostManager.allocateWidgetId()
+        val pageIdx = _currentPage.value
+        val bound = widgetHostManager.bindWidgetIfAllowed(widgetId, provider.provider)
+        if (bound) {
+            completeWidgetAddition(widgetId, provider, pageIdx)
+        } else {
+            _events.tryEmit(LauncherUiEvent.LaunchWidgetBind(widgetId, provider, pageIdx))
+        }
+    }
+
+    fun onWidgetBindResult(granted: Boolean, widgetId: Int, provider: AppWidgetProviderInfo, pageIndex: Int) {
+        if (!granted) {
+            widgetHostManager.deleteWidgetId(widgetId)
+            _events.tryEmit(LauncherUiEvent.ShowToast("未授予小组件绑定权限"))
+            return
+        }
+        if (provider.configure != null) {
+            _events.tryEmit(LauncherUiEvent.LaunchWidgetConfigure(widgetId, provider, pageIndex))
+        } else {
+            completeWidgetAddition(widgetId, provider, pageIndex)
+        }
+    }
+
+    fun onWidgetConfigureResult(ok: Boolean, widgetId: Int, provider: AppWidgetProviderInfo, pageIndex: Int) {
+        if (!ok) {
+            widgetHostManager.deleteWidgetId(widgetId)
+            return
+        }
+        completeWidgetAddition(widgetId, provider, pageIndex)
+    }
+
+    private fun completeWidgetAddition(widgetId: Int, provider: AppWidgetProviderInfo, pageIndex: Int) {
+        val grid = settings.value.grid
+        val (spanX, spanY) = widgetHostManager.estimateGridSpan(provider, grid)
+        val label = runCatching { provider.loadLabel(app.packageManager) }.getOrDefault("小组件")
+        desktopRepository.addWidgetToPage(
+            appWidgetId = widgetId,
+            providerComponent = provider.provider.flattenToString(),
+            label = label,
+            spanX = spanX,
+            spanY = spanY,
+            pageIndex = pageIndex,
+            grid = grid
+        )
+        _events.tryEmit(LauncherUiEvent.ShowToast("已添加小组件：$label"))
+    }
+
+    fun removeWidget(pageIndex: Int, itemId: String, appWidgetId: Int) {
+        desktopRepository.removeItemFromPage(pageIndex, itemId)
+        widgetHostManager.deleteWidgetId(appWidgetId)
+    }
+
+    fun runAiOrganize(instruction: String) {
+        if (_isOrganizing.value) return
+        viewModelScope.launch {
+            _isOrganizing.value = true
+            _organizerError.value = null
+            val res = desktopOrganizer.generatePlan(instruction)
+            res.fold(
+                onSuccess = { preview -> _localOrganizePreview.value = preview },
+                onFailure = { err -> _organizerError.value = err.message ?: "生成桌面方案失败" }
+            )
+            _isOrganizing.value = false
+        }
+    }
+
+    fun clearLocalOrganizePreview() {
+        _localOrganizePreview.value = null
+        aiOrchestrator.dismissOrganizePreview()
+    }
+
+    fun applyOrganizePlan(preview: OrganizePreviewState) {
+        desktopOrganizer.applyPreview(preview)
+        _localOrganizePreview.value = null
+        aiOrchestrator.dismissOrganizePreview()
+        _showOrganizerSheet.value = false
+        _currentPage.value = 0
+        _events.tryEmit(LauncherUiEvent.ShowToast("桌面整理已应用（已自动保存回滚快照）"))
+    }
+
+    fun restoreSnapshot(snapshotId: String) {
+        val ok = desktopRepository.restoreSnapshot(snapshotId)
+        if (ok) {
+            _events.tryEmit(LauncherUiEvent.ShowToast("已恢复历史桌面布局"))
+        }
+    }
+
+    fun askAiSummarizeNotifications() {
+        openAiOverlay(autoListen = false)
+        aiOrchestrator.submitUserMessage("帮我总结一下现在的重要未读通知，按紧急程度排一下", fromVoice = false)
+    }
+
+    fun toggleFlashlightQuick() {
+        val (_, msg) = systemActions.toggleFlashlight()
+        _events.tryEmit(LauncherUiEvent.ShowToast(msg))
+    }
+}

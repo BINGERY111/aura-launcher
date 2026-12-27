@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">灵枢桌面</string>
+    <string name="assistant_name">灵枢 AI 语音助手</string>
+    <string name="settings_title">灵枢桌面设置</string>
+    <string name="notification_listener_label">灵枢桌面通知角标与摘要</string>
+    <string name="qs_tile_label">灵枢 AI</string>
+</resources>
