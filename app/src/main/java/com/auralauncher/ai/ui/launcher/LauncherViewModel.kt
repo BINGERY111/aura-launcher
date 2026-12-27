@@ -2,18 +2,23 @@ package com.auralauncher.ai.ui.launcher
 
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AiProviderMode
+import com.auralauncher.ai.model.AppGridItem
 import com.auralauncher.ai.model.AppInfo
 import com.auralauncher.ai.model.AssistantMode
+import com.auralauncher.ai.model.DesktopItem
 import com.auralauncher.ai.model.FolderGridItem
 import com.auralauncher.ai.model.OrganizePreviewState
 import com.auralauncher.ai.model.SwipeAction
 import com.auralauncher.ai.model.ThinkingDepth
+import com.auralauncher.ai.model.WidgetGridItem
 import com.auralauncher.ai.system.AuraNotificationListener
 import com.auralauncher.ai.system.ReleaseInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,6 +32,23 @@ import kotlinx.coroutines.launch
 data class OpenFolderRef(
     val pageIndex: Int,
     val folderId: String
+)
+
+enum class EdgeFlipDirection { NONE, LEFT, RIGHT }
+
+sealed interface CrossPageDragOrigin {
+    data class DesktopItemOrigin(val sourcePageIndex: Int, val item: DesktopItem) : CrossPageDragOrigin
+    data class FolderAppOrigin(
+        val folderPageIndex: Int,
+        val folderId: String,
+        val appInfo: AppInfo
+    ) : CrossPageDragOrigin
+}
+
+data class CrossPageDragSession(
+    val origin: CrossPageDragOrigin,
+    val fingerRootPos: Offset,
+    val createdTrailingPage: Boolean = false
 )
 
 sealed interface LauncherUiEvent {
@@ -107,6 +129,13 @@ class LauncherViewModel : ViewModel() {
 
     private val _dismissedUpdateTag = MutableStateFlow<String?>(null)
     val dismissedUpdateTag: StateFlow<String?> = _dismissedUpdateTag.asStateFlow()
+
+    // Unified cross-page & folder-exit drag session (single source of truth across FolderOverlay + HorizontalPager!)
+    private val _activeDrag = MutableStateFlow<CrossPageDragSession?>(null)
+    val activeDrag: StateFlow<CrossPageDragSession?> = _activeDrag.asStateFlow()
+
+    @Volatile
+    var gridBoundsInRoot: Rect = Rect.Zero
 
     private val _events = MutableSharedFlow<LauncherUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<LauncherUiEvent> = _events.asSharedFlow()
@@ -207,6 +236,8 @@ class LauncherViewModel : ViewModel() {
     }
 
     fun onHomeButtonPressed() {
+        _activeDrag.value = null
+        desktopRepository.removeEmptyTrailingPages()
         _openFolder.value = null
         _showAppDrawer.value = false
         _showSpotlight.value = false
@@ -310,6 +341,128 @@ class LauncherViewModel : ViewModel() {
             showClockHeader = settings.value.showClockHeader
         )
         _events.tryEmit(LauncherUiEvent.ShowToast("已解散文件夹"))
+    }
+
+    fun startDesktopDrag(sourcePageIndex: Int, item: DesktopItem, fingerRootPos: Offset) {
+        if (item is WidgetGridItem) return
+        _activeDrag.value = CrossPageDragSession(
+            origin = CrossPageDragOrigin.DesktopItemOrigin(sourcePageIndex, item),
+            fingerRootPos = fingerRootPos,
+            createdTrailingPage = false
+        )
+    }
+
+    fun startFolderDragOut(folderPageIndex: Int, folderId: String, appInfo: AppInfo, fingerRootPos: Offset) {
+        _activeDrag.value = CrossPageDragSession(
+            origin = CrossPageDragOrigin.FolderAppOrigin(folderPageIndex, folderId, appInfo),
+            fingerRootPos = fingerRootPos,
+            createdTrailingPage = false
+        )
+    }
+
+    fun updateDragFingerPos(fingerRootPos: Offset) {
+        val cur = _activeDrag.value ?: return
+        _activeDrag.value = cur.copy(fingerRootPos = fingerRootPos)
+    }
+
+    /**
+     * Handles edge auto-flip while dragging:
+     * - LEFT on page > 0 -> flips to page - 1
+     * - RIGHT on page < last -> flips to page + 1
+     * - RIGHT on last page -> creates AT MOST 1 new trailing page per drag session!
+     */
+    fun triggerEdgeFlip(direction: EdgeFlipDirection): Int? {
+        val session = _activeDrag.value ?: return null
+        val curPage = _currentPage.value
+        val pageCount = layout.value.pages.size.coerceAtLeast(1)
+        return when (direction) {
+            EdgeFlipDirection.LEFT -> {
+                if (curPage > 0) {
+                    val target = curPage - 1
+                    _currentPage.value = target
+                    target
+                } else null
+            }
+            EdgeFlipDirection.RIGHT -> {
+                if (curPage + 1 < pageCount) {
+                    val target = curPage + 1
+                    _currentPage.value = target
+                    target
+                } else if (!session.createdTrailingPage) {
+                    val newIdx = desktopRepository.addEmptyPage()
+                    _activeDrag.value = session.copy(createdTrailingPage = true)
+                    _currentPage.value = newIdx
+                    _events.tryEmit(LauncherUiEvent.ShowToast("已新建第 ${newIdx + 1} 页（本次最多新增 1 页）"))
+                    newIdx
+                } else {
+                    _events.tryEmit(LauncherUiEvent.ShowToast("单次拖动最多新增 1 页"))
+                    null
+                }
+            }
+            EdgeFlipDirection.NONE -> null
+        }
+    }
+
+    fun cancelCrossPageDrag() {
+        val hadSession = _activeDrag.value != null
+        _activeDrag.value = null
+        if (hadSession) {
+            desktopRepository.removeEmptyTrailingPages()
+        }
+    }
+
+    fun finishCrossPageDrag(
+        targetPageIndex: Int,
+        targetCol: Int,
+        targetRow: Int,
+        topAction: String = "NONE",
+        suggestedFolderName: String = "新分类"
+    ) {
+        val session = _activeDrag.value ?: return
+        _activeDrag.value = null
+
+        val grid = settings.value.grid
+        val showClock = settings.value.showClockHeader
+        val minRow = if (targetPageIndex == 0) DesktopRepository.protectedPageZeroRows(grid, showClock) else 0
+
+        when (val origin = session.origin) {
+            is CrossPageDragOrigin.DesktopItemOrigin -> {
+                when (topAction) {
+                    "PREV_PAGE" -> moveItemToAdjacentPage(origin.sourcePageIndex, origin.item.id, -1)
+                    "NEXT_PAGE" -> moveItemToAdjacentPage(origin.sourcePageIndex, origin.item.id, +1)
+                    "REMOVE" -> desktopRepository.removeItemFromPage(origin.sourcePageIndex, origin.item.id)
+                    else -> {
+                        val fb = desktopRepository.moveItemToPageAndCell(
+                            fromPageIndex = origin.sourcePageIndex,
+                            itemId = origin.item.id,
+                            toPageIndex = targetPageIndex,
+                            targetCol = targetCol,
+                            targetRow = targetRow,
+                            grid = grid,
+                            minRow = minRow,
+                            suggestedFolderName = suggestedFolderName
+                        )
+                        if (!fb.isNullOrBlank()) _events.tryEmit(LauncherUiEvent.ShowToast(fb))
+                    }
+                }
+            }
+            is CrossPageDragOrigin.FolderAppOrigin -> {
+                _openFolder.value = null
+                val fb = desktopRepository.extractAppFromFolderToPage(
+                    folderPageIndex = origin.folderPageIndex,
+                    folderId = origin.folderId,
+                    app = origin.appInfo,
+                    targetPageIndex = targetPageIndex,
+                    targetCol = targetCol,
+                    targetRow = targetRow,
+                    grid = grid,
+                    minRow = minRow,
+                    suggestedFolderName = suggestedFolderName
+                )
+                if (!fb.isNullOrBlank()) _events.tryEmit(LauncherUiEvent.ShowToast(fb))
+            }
+        }
+        desktopRepository.removeEmptyTrailingPages()
     }
 
     fun pinToDock(appInfo: AppInfo) {

@@ -614,6 +614,206 @@ class DesktopRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Cross-page drop: moves an item from [fromPageIndex] to an exact cell ([targetCol], [targetRow])
+     * on [toPageIndex], supporting auto-merging into another app/folder, swapping, or nearest free cell.
+     */
+    fun moveItemToPageAndCell(
+        fromPageIndex: Int,
+        itemId: String,
+        toPageIndex: Int,
+        targetCol: Int,
+        targetRow: Int,
+        grid: GridConfig,
+        minRow: Int = 0,
+        suggestedFolderName: String = "新分类"
+    ): String? {
+        if (fromPageIndex == toPageIndex) {
+            return moveOrMergeItem(fromPageIndex, itemId, targetCol, targetRow, grid, minRow, suggestedFolderName)
+        }
+        if (toPageIndex < 0) return null
+        var feedback: String? = null
+        updateLayout { layout ->
+            val pages = layout.pages.toMutableList()
+            val fromPage = pages.getOrNull(fromPageIndex) ?: return@updateLayout layout
+            val moving = fromPage.items.firstOrNull { it.id == itemId } ?: return@updateLayout layout
+
+            while (pages.size <= toPageIndex) {
+                pages.add(DesktopPage("page_${UUID.randomUUID().toString().take(6)}", "第 ${pages.size + 1} 页"))
+            }
+            val destPage = pages[toPageIndex]
+            val c = targetCol.coerceIn(0, (grid.columns - moving.spanX).coerceAtLeast(0))
+            val maxRow = (grid.rows - moving.spanY).coerceAtLeast(minRow)
+            val r = targetRow.coerceIn(minRow.coerceAtMost(maxRow), maxRow)
+
+            val occupant = destPage.items.firstOrNull {
+                c >= it.col && c < it.col + it.spanX &&
+                    r >= it.row && r < it.row + it.spanY
+            }
+
+            // Remove from source page
+            pages[fromPageIndex] = fromPage.copy(items = fromPage.items.filterNot { it.id == itemId })
+
+            if (moving is AppGridItem && occupant is AppGridItem) {
+                val folderAccents = listOf(0xFF56CCF2, 0xFF7CF2C6, 0xFFFFB86C, 0xFFC792EA, 0xFFFF7A90, 0xFF4F8CFF)
+                val accent = folderAccents[(occupant.col + occupant.row) % folderAccents.size]
+                val mergedFolder = FolderGridItem(
+                    id = "folder_${UUID.randomUUID().toString().take(8)}",
+                    name = suggestedFolderName.ifBlank { "新分类" },
+                    appPackages = listOf(occupant.packageName, moving.packageName).distinct(),
+                    accentHex = accent,
+                    col = occupant.col,
+                    row = occupant.row
+                )
+                pages[toPageIndex] = destPage.copy(items = destPage.items.filterNot { it.id == occupant.id } + mergedFolder)
+                feedback = "已跨页归入新文件夹「${mergedFolder.name}」"
+                return@updateLayout layout.copy(pages = pages)
+            }
+
+            if (moving is AppGridItem && occupant is FolderGridItem) {
+                val updatedFolder = occupant.copy(
+                    appPackages = (occupant.appPackages + moving.packageName).distinct()
+                )
+                pages[toPageIndex] = destPage.copy(items = destPage.items.map { if (it.id == occupant.id) updatedFolder else it })
+                feedback = "已跨页归入「${occupant.name}」"
+                return@updateLayout layout.copy(pages = pages)
+            }
+
+            val placed = if (!isRegionOccupied(destPage.items, c, r, moving.spanX, moving.spanY, null)) {
+                repositionItem(moving, c, r)
+            } else {
+                var free: Pair<Int, Int>? = null
+                for (rr in minRow.coerceAtMost(maxRow)..maxRow) {
+                    for (cc in 0..(grid.columns - moving.spanX).coerceAtLeast(0)) {
+                        if (!isRegionOccupied(destPage.items, cc, rr, moving.spanX, moving.spanY, null)) {
+                            free = cc to rr
+                            break
+                        }
+                    }
+                    if (free != null) break
+                }
+                if (free != null) repositionItem(moving, free.first, free.second) else null
+            }
+
+            if (placed != null) {
+                pages[toPageIndex] = destPage.copy(items = destPage.items + placed)
+                feedback = "已移至第 ${toPageIndex + 1} 页"
+                layout.copy(pages = pages)
+            } else {
+                feedback = "第 ${toPageIndex + 1} 页已满，无法移入"
+                layout
+            }
+        }
+        return feedback
+    }
+
+    /**
+     * Extracts an app out of a folder and drops it directly onto [targetPageIndex] at ([targetCol], [targetRow]).
+     * Automatically merges into another app/folder if dropped onto one, or falls back to the nearest free cell.
+     */
+    fun extractAppFromFolderToPage(
+        folderPageIndex: Int,
+        folderId: String,
+        app: AppInfo,
+        targetPageIndex: Int,
+        targetCol: Int,
+        targetRow: Int,
+        grid: GridConfig,
+        minRow: Int = 0,
+        suggestedFolderName: String = "新分类"
+    ): String? {
+        if (targetPageIndex < 0) return null
+        var feedback: String? = null
+        updateLayout { layout ->
+            val pages = layout.pages.toMutableList()
+            val srcPage = pages.getOrNull(folderPageIndex) ?: return@updateLayout layout
+            val srcFolder = srcPage.items.firstOrNull { it is FolderGridItem && it.id == folderId } as? FolderGridItem
+                ?: return@updateLayout layout
+            if (app.packageName !in srcFolder.appPackages) return@updateLayout layout
+
+            val remainingPkgs = srcFolder.appPackages.filterNot { it == app.packageName }
+            val updatedSrcItems = if (remainingPkgs.isEmpty()) {
+                srcPage.items.filterNot { it.id == folderId }
+            } else {
+                srcPage.items.map {
+                    if (it.id == folderId) srcFolder.copy(appPackages = remainingPkgs) else it
+                }
+            }
+            pages[folderPageIndex] = srcPage.copy(items = updatedSrcItems)
+
+            while (pages.size <= targetPageIndex) {
+                pages.add(DesktopPage("page_${UUID.randomUUID().toString().take(6)}", "第 ${pages.size + 1} 页"))
+            }
+            val destPage = pages[targetPageIndex]
+            val c = targetCol.coerceIn(0, (grid.columns - 1).coerceAtLeast(0))
+            val maxRow = (grid.rows - 1).coerceAtLeast(minRow)
+            val r = targetRow.coerceIn(minRow.coerceAtMost(maxRow), maxRow)
+
+            val occupant = destPage.items.firstOrNull {
+                c >= it.col && c < it.col + it.spanX &&
+                    r >= it.row && r < it.row + it.spanY
+            }
+
+            if (occupant is AppGridItem) {
+                val folderAccents = listOf(0xFF56CCF2, 0xFF7CF2C6, 0xFFFFB86C, 0xFFC792EA, 0xFFFF7A90, 0xFF4F8CFF)
+                val accent = folderAccents[(occupant.col + occupant.row) % folderAccents.size]
+                val mergedFolder = FolderGridItem(
+                    id = "folder_${UUID.randomUUID().toString().take(8)}",
+                    name = suggestedFolderName.ifBlank { "新分类" },
+                    appPackages = listOf(occupant.packageName, app.packageName).distinct(),
+                    accentHex = accent,
+                    col = occupant.col,
+                    row = occupant.row
+                )
+                pages[targetPageIndex] = destPage.copy(items = destPage.items.filterNot { it.id == occupant.id } + mergedFolder)
+                feedback = "已移出并归纳至「${mergedFolder.name}」"
+                return@updateLayout layout.copy(pages = pages)
+            }
+
+            if (occupant is FolderGridItem) {
+                val updatedTarget = occupant.copy(
+                    appPackages = (occupant.appPackages + app.packageName).distinct()
+                )
+                pages[targetPageIndex] = destPage.copy(items = destPage.items.map { if (it.id == occupant.id) updatedTarget else it })
+                feedback = "已移入「${occupant.name}」"
+                return@updateLayout layout.copy(pages = pages)
+            }
+
+            val placedCell = if (!isRegionOccupied(destPage.items, c, r, 1, 1, null)) {
+                c to r
+            } else {
+                var free: Pair<Int, Int>? = null
+                for (rr in minRow.coerceAtMost(maxRow)..maxRow) {
+                    for (cc in 0 until grid.columns) {
+                        if (!isRegionOccupied(destPage.items, cc, rr, 1, 1, null)) {
+                            free = cc to rr
+                            break
+                        }
+                    }
+                    if (free != null) break
+                }
+                free
+            }
+
+            if (placedCell != null) {
+                val extracted = AppGridItem(
+                    id = "app_${UUID.randomUUID().toString().take(8)}",
+                    packageName = app.packageName,
+                    activityName = app.activityName,
+                    col = placedCell.first,
+                    row = placedCell.second
+                )
+                pages[targetPageIndex] = destPage.copy(items = destPage.items + extracted)
+                feedback = "已将「${app.label}」移出到第 ${targetPageIndex + 1} 页"
+                layout.copy(pages = pages)
+            } else {
+                feedback = "第 ${targetPageIndex + 1} 页已满，无法放置"
+                layout
+            }
+        }
+        return feedback
+    }
+
     fun removeItemFromPage(pageIndex: Int, itemId: String) {
         updateLayout { layout ->
             val pages = layout.pages.toMutableList()
@@ -743,8 +943,11 @@ class DesktopRepository(private val context: Context) {
 
     fun removeEmptyTrailingPages() {
         updateLayout { layout ->
-            val kept = layout.pages.filterIndexed { idx, p -> idx == 0 || p.items.isNotEmpty() }
-            layout.copy(pages = kept.ifEmpty { listOf(DesktopPage("page_0", "主页")) })
+            val pages = layout.pages.toMutableList()
+            while (pages.size > 1 && pages.last().items.isEmpty()) {
+                pages.removeAt(pages.lastIndex)
+            }
+            layout.copy(pages = pages.ifEmpty { listOf(DesktopPage("page_0", "主页")) })
         }
     }
 

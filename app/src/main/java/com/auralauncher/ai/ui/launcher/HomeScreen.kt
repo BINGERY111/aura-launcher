@@ -73,11 +73,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -134,11 +138,13 @@ fun HomeScreen(
     val currentPageState by viewModel.currentPage.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
     val dismissedUpdateTag by viewModel.dismissedUpdateTag.collectAsState()
+    val activeDrag by viewModel.activeDrag.collectAsState()
 
     val pageCount = layout.pages.size.coerceAtLeast(1)
     val pagerState = rememberPagerState(initialPage = currentPageState.coerceIn(0, pageCount - 1)) { pageCount }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val density = LocalDensity.current
     val rootView = LocalView.current
 
     var showQuickApiDialog by remember { mutableStateOf(false) }
@@ -273,11 +279,23 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .onGloballyPositioned { coords ->
+                                val b = coords.boundsInRoot()
+                                val padX = with(density) { 10.dp.toPx() }
+                                val padY = with(density) { 6.dp.toPx() }
+                                viewModel.gridBoundsInRoot = Rect(
+                                    left = b.left + padX,
+                                    top = b.top + padY,
+                                    right = (b.right - padX).coerceAtLeast(b.left + padX + 1f),
+                                    bottom = (b.bottom - padY).coerceAtLeast(b.top + padY + 1f)
+                                )
+                            }
                     ) {
                         HorizontalPager(
                             state = pagerState,
-                            userScrollEnabled = !isDraggingItem,
-                            beyondViewportPageCount = 1,
+                            userScrollEnabled = !isDraggingItem && activeDrag == null,
+                            // Keep source page composed across ALL pages while dragging so cross-page gestures never cancel!
+                            beyondViewportPageCount = if (activeDrag != null) pageCount.coerceAtMost(8) else 1,
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
                             val page = layout.pages.getOrNull(pageIdx) ?: return@HorizontalPager
@@ -330,6 +348,46 @@ fun HomeScreen(
                                 isEditMode = isEditMode,
                                 onDraggingChanged = { dragging -> isDraggingItem = dragging },
                                 onItemPressChanged = { active -> isItemPressActive = active },
+                                onCrossPageDragStart = { item, rootPos ->
+                                    viewModel.startDesktopDrag(pageIdx, item, rootPos)
+                                },
+                                onCrossPageDragMove = { rootPos ->
+                                    viewModel.updateDragFingerPos(rootPos)
+                                },
+                                onCrossPageDragEnd = { item, topActionName, rootPos ->
+                                    val targetPage = viewModel.currentPage.value
+                                    val gridCfg = settings.grid
+                                    val minRow = if (targetPage == 0) {
+                                        DesktopRepository.protectedPageZeroRows(gridCfg, settings.showClockHeader)
+                                    } else 0
+                                    val (col, row, _) = mapRootPosToGridCell(
+                                        fingerRootPos = rootPos,
+                                        gridBounds = viewModel.gridBoundsInRoot,
+                                        columns = gridCfg.columns,
+                                        rows = gridCfg.rows,
+                                        minRow = minRow
+                                    )
+                                    val targetPageObj = layout.pages.getOrNull(targetPage)
+                                    val occupant = targetPageObj?.items?.firstOrNull {
+                                        it.id != item.id && col >= it.col && col < it.col + it.spanX &&
+                                            row >= it.row && row < it.row + it.spanY
+                                    }
+                                    val suggestedFolder = if (item is com.auralauncher.ai.model.AppGridItem && occupant is com.auralauncher.ai.model.AppGridItem) {
+                                        appsByPackage[occupant.packageName]?.category?.displayName
+                                            ?: appsByPackage[item.packageName]?.category?.displayName
+                                            ?: "新分类"
+                                    } else "新分类"
+                                    viewModel.finishCrossPageDrag(
+                                        targetPageIndex = targetPage,
+                                        targetCol = col,
+                                        targetRow = row,
+                                        topAction = topActionName,
+                                        suggestedFolderName = suggestedFolder
+                                    )
+                                },
+                                onCrossPageDragCancel = {
+                                    viewModel.cancelCrossPageDrag()
+                                },
                                 onLaunchApp = { pkg, act -> viewModel.launchApp(pkg, act, context) },
                                 onOpenFolder = { folder -> viewModel.openFolder(pageIdx, folder) },
                                 onMoveOrMergeItem = { id, c, r, folderName ->

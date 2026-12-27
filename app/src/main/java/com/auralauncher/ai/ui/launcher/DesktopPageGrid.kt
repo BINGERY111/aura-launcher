@@ -64,6 +64,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +124,10 @@ fun DesktopPageGrid(
     isEditMode: Boolean,
     onDraggingChanged: (Boolean) -> Unit,
     onItemPressChanged: (Boolean) -> Unit = {},
+    onCrossPageDragStart: (DesktopItem, Offset) -> Unit = { _, _ -> },
+    onCrossPageDragMove: (Offset) -> Unit = {},
+    onCrossPageDragEnd: (DesktopItem, String, Offset) -> Unit = { _, _, _ -> },
+    onCrossPageDragCancel: () -> Unit = {},
     onLaunchApp: (String, String) -> Unit,
     onOpenFolder: (FolderGridItem) -> Unit,
     onMoveOrMergeItem: (itemId: String, targetCol: Int, targetRow: Int, suggestedFolderName: String) -> Unit,
@@ -154,6 +160,10 @@ fun DesktopPageGrid(
     val latestTotalPages by rememberUpdatedState(totalPages)
     val latestProtectedRows by rememberUpdatedState(protectedTopRows)
     val latestAppsByPkg by rememberUpdatedState(appsByPackage)
+    val latestOnCrossStart by rememberUpdatedState(onCrossPageDragStart)
+    val latestOnCrossMove by rememberUpdatedState(onCrossPageDragMove)
+    val latestOnCrossEnd by rememberUpdatedState(onCrossPageDragEnd)
+    val latestOnCrossCancel by rememberUpdatedState(onCrossPageDragCancel)
 
     DisposableEffect(page.id) {
         onDispose {
@@ -370,13 +380,14 @@ fun DesktopPageGrid(
                 label = "stickyPullY"
             )
 
-            // CRITICAL v1.5.0 FIX:
-            // Previously used `withTimeout(holdMs)` catching `kotlinx.coroutines.TimeoutCancellationException`.
-            // Jetpack Compose's AwaitPointerEventScope.withTimeout throws `PointerEventTimeoutCancellationException`
-            // (NOT kotlinx TimeoutCancellationException!), so EVERY long-press silently cancelled before drag started!
-            // Using `withTimeoutOrNull(holdMs)` cleanly returns null on timeout to activate drag reliably every time.
-            // We also avoid consuming `down` during the hold window so HorizontalPager & vertical drawer swipes
-            // stay 100% fluid, while `onItemPressChanged(true)` prevents HomeScreen's blank-space long-press from firing.
+            // Capture root position ONCE before any pager flip so dragging stays glued 1:1 to finger!
+            var itemRootOrigin by remember(item.id, page.id) { mutableStateOf(Offset.Zero) }
+            val useCrossPageGhost = item !is WidgetGridItem
+
+            // CRITICAL v1.5.0/v1.7.0 FIX:
+            // Uses `withTimeoutOrNull(holdMs)` to cleanly trigger long-press (since Compose's withTimeout
+            // throws PointerEventTimeoutCancellationException). Also reports root finger coords to
+            // CrossPageDragOverlay so dragging survives HorizontalPager flips & new-page creation!
             val unifiedGestureMod = if (item !is WidgetGridItem || isEditMode) {
                 Modifier.pointerInput(item.id, item.col, item.row, pageIndex, cellWidthPx, cellHeightPx) {
                     awaitEachGesture {
@@ -428,13 +439,14 @@ fun DesktopPageGrid(
                         }
 
                         if (!triggeredLongPress) {
-                            // User swiped immediately — let HorizontalPager / vertical drawer handle smoothly
                             onItemPressChanged(false)
                             return@awaitEachGesture
                         }
 
                         // === Long-Press Drag Activated ===
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val dragStartOrigin = itemRootOrigin
+                        var lastRootFingerPos = dragStartOrigin + startPos
                         draggingItemId = item.id
                         dragDelta = Offset.Zero
                         magneticPullOffset = Offset.Zero
@@ -442,6 +454,9 @@ fun DesktopPageGrid(
                         hoveredCell = item.col to item.row
                         topDropAction = TopDropAction.NONE
                         onDraggingChanged(true)
+                        if (useCrossPageGhost) {
+                            latestOnCrossStart(item, lastRootFingerPos)
+                        }
 
                         var maxDragDist = 0f
                         var lastSnappedCell: Pair<Int, Int>? = item.col to item.row
@@ -458,6 +473,10 @@ fun DesktopPageGrid(
 
                                 val delta = ch.position - startPos
                                 dragDelta = delta
+                                lastRootFingerPos = dragStartOrigin + ch.position
+                                if (useCrossPageGhost) {
+                                    latestOnCrossMove(lastRootFingerPos)
+                                }
                                 val d = hypot(delta.x, delta.y)
                                 if (d > maxDragDist) maxDragDist = d
 
@@ -519,10 +538,15 @@ fun DesktopPageGrid(
 
                             if (maxDragDist < slop * 1.6f && !latestIsEditMode) {
                                 // Long-press without dragging -> open Quick Context Menu!
+                                if (useCrossPageGhost) {
+                                    latestOnCrossCancel()
+                                }
                                 if (item is AppGridItem) {
                                     menuShortcuts = appRepository.getAppShortcuts(item.packageName)
                                 }
                                 menuItemId = item.id
+                            } else if (useCrossPageGhost) {
+                                latestOnCrossEnd(item, finalTopAction.name, lastRootFingerPos)
                             } else {
                                 when (finalTopAction) {
                                     TopDropAction.PREV_PAGE -> onMoveItemToAdjacentPage(item.id, -1)
@@ -553,25 +577,30 @@ fun DesktopPageGrid(
                     .zIndex(if (isDragging) 25f else 1f)
                     .offset { IntOffset(baseOffsetX.roundToInt(), baseOffsetY.roundToInt()) }
                     .size(itemWidthDp, itemHeightDp)
+                    .onGloballyPositioned { coords ->
+                        itemRootOrigin = coords.positionInRoot()
+                    }
                     .then(unifiedGestureMod),
                 contentAlignment = Alignment.Center
             ) {
-                // Visual GPU transform layer: follows finger 1:1 + sticky magnetic pull + spins smoothly when between two slots!
+                // Visual GPU transform layer: ghost is drawn in CrossPageDragOverlay for apps/folders,
+                // leaving a subtle dimmed placeholder at the source cell until dropped!
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            if (isDragging) {
+                            if (isDragging && useCrossPageGhost) {
+                                alpha = 0.2f
+                            } else if (isDragging) {
                                 translationX = dragDelta.x + pullX
                                 translationY = dragDelta.y + pullY
                                 alpha = 0.95f
-                                // Spin continuously when floating between two slots; straighten immediately to 0° when magnetically locked onto a slot!
                                 rotationZ = if (isBetweenSlots) {
                                     dragAnimAngleState?.value ?: 0f
                                 } else 0f
                             }
-                            scaleX = liftScale
-                            scaleY = liftScale
+                            scaleX = if (isDragging && !useCrossPageGhost) liftScale else 1f
+                            scaleY = if (isDragging && !useCrossPageGhost) liftScale else 1f
                         },
                     contentAlignment = Alignment.Center
                 ) {

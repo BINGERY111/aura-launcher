@@ -11,6 +11,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,15 +47,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -62,11 +72,13 @@ import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.data.AppRepository
 import com.auralauncher.ai.data.IconPackManager
 import com.auralauncher.ai.model.AppInfo
+import com.auralauncher.ai.model.AppShortcutItem
 import com.auralauncher.ai.model.FolderGridItem
 import com.auralauncher.ai.model.GridConfig
 import com.auralauncher.ai.ui.theme.AuraCyan
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 
 @Composable
 fun FolderOverlay(
@@ -84,12 +96,30 @@ fun FolderOverlay(
     onRemoveApp: (String) -> Unit,
     onAddApp: (String) -> Unit,
     onPinToDock: (AppInfo) -> Unit,
-    onHideApp: (AppInfo) -> Unit
+    onHideApp: (AppInfo) -> Unit,
+    onDragOutStart: (AppInfo, Offset) -> Unit = { _, _ -> },
+    onDragOutMove: (Offset) -> Unit = {},
+    onDragOutEnd: (Offset) -> Unit = {},
+    onDragOutCancel: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
     var editingName by remember(folder.id) { mutableStateOf(false) }
     var nameDraft by remember(folder.id, folder.name) { mutableStateOf(folder.name) }
     var pickingApps by remember(folder.id) { mutableStateOf(false) }
+
+    // Folder drag-out tracking: keeps gesture coroutine alive while card visually hides!
+    var cardBoundsInRoot by remember(folder.id) { mutableStateOf(Rect.Zero) }
+    var draggingOutApp by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
+    var innerDragApp by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
+    var innerDragDelta by remember(folder.id) { mutableStateOf(Offset.Zero) }
+    var menuAppPkg by remember(folder.id) { mutableStateOf<String?>(null) }
+    var menuShortcuts by remember(folder.id) { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
+
+    val latestOnDragOutStart by rememberUpdatedState(onDragOutStart)
+    val latestOnDragOutMove by rememberUpdatedState(onDragOutMove)
+    val latestOnDragOutEnd by rememberUpdatedState(onDragOutEnd)
+    val latestOnDragOutCancel by rememberUpdatedState(onDragOutCancel)
+    val latestOnLaunchApp by rememberUpdatedState(onLaunchApp)
 
     // Smooth spring morph animation when folder card pops open
     val cardScale = remember(folder.id) { Animatable(0.74f) }
@@ -129,14 +159,17 @@ fun FolderOverlay(
         )
     }
 
+    val isDraggingOut = draggingOutApp != null
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x9C050914))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
+            .background(if (isDraggingOut) Color.Transparent else Color(0x9C050914))
+            .then(
+                if (isDraggingOut) Modifier else Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -145,10 +178,15 @@ fun FolderOverlay(
             modifier = Modifier
                 .fillMaxWidth(0.89f)
                 .heightIn(min = 250.dp, max = 530.dp)
+                .onGloballyPositioned { coords ->
+                    if (!isDraggingOut) {
+                        cardBoundsInRoot = coords.boundsInRoot()
+                    }
+                }
                 .graphicsLayer {
-                    scaleX = cardScale.value
-                    scaleY = cardScale.value
-                    alpha = cardAlpha.value
+                    scaleX = if (isDraggingOut) 0.86f else cardScale.value
+                    scaleY = if (isDraggingOut) 0.86f else cardScale.value
+                    alpha = if (isDraggingOut) 0f else cardAlpha.value
                     translationY = cardOffsetY.value
                 }
                 .clip(shape)
@@ -280,6 +318,8 @@ fun FolderOverlay(
                                 // Staggered spring cascade pop-in for each app icon inside the folder
                                 val itemScale = remember(folder.id, app.packageName) { Animatable(0.72f) }
                                 val itemAlpha = remember(folder.id, app.packageName) { Animatable(0f) }
+                                var tileRootOrigin by remember(folder.id, app.packageName) { mutableStateOf(Offset.Zero) }
+                                val isInnerDraggingThis = innerDragApp?.packageName == app.packageName
                                 LaunchedEffect(folder.id, app.packageName) {
                                     delay((idx.coerceAtMost(11)) * 18L)
                                     launch {
@@ -292,11 +332,109 @@ fun FolderOverlay(
                                 }
 
                                 Box(
-                                    modifier = Modifier.graphicsLayer {
-                                        scaleX = itemScale.value
-                                        scaleY = itemScale.value
-                                        alpha = itemAlpha.value
-                                    }
+                                    modifier = Modifier
+                                        .onGloballyPositioned { coords ->
+                                            tileRootOrigin = coords.positionInRoot()
+                                        }
+                                        .graphicsLayer {
+                                            scaleX = if (isInnerDraggingThis) 1.15f else itemScale.value
+                                            scaleY = if (isInnerDraggingThis) 1.15f else itemScale.value
+                                            alpha = itemAlpha.value
+                                            if (isInnerDraggingThis) {
+                                                translationX = innerDragDelta.x
+                                                translationY = innerDragDelta.y
+                                            }
+                                        }
+                                        .pointerInput(folder.id, app.packageName) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val startPos = down.position
+                                                val slop = viewConfiguration.touchSlop
+                                                var movedBeforeHold = false
+                                                var liftedBeforeHold = false
+
+                                                val finishedBefore = withTimeoutOrNull(240L) {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                                                        if (ch == null || !ch.pressed) {
+                                                            liftedBeforeHold = true
+                                                            break
+                                                        }
+                                                        if (hypot(ch.position.x - startPos.x, ch.position.y - startPos.y) > slop) {
+                                                            movedBeforeHold = true
+                                                            break
+                                                        }
+                                                    }
+                                                    true
+                                                }
+                                                val triggeredHold = finishedBefore == null
+
+                                                if (liftedBeforeHold && !movedBeforeHold && !triggeredHold) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    latestOnLaunchApp(app.packageName, app.activityName)
+                                                    return@awaitEachGesture
+                                                }
+                                                if (!triggeredHold) return@awaitEachGesture
+
+                                                // Long-press activated inside folder!
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                innerDragApp = app
+                                                innerDragDelta = Offset.Zero
+                                                var maxDist = 0f
+                                                var leftFolderBounds = false
+                                                var lastRootPos = tileRootOrigin + startPos
+
+                                                try {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                                                        if (ch == null || !ch.pressed) break
+                                                        ch.consume()
+
+                                                        val delta = ch.position - startPos
+                                                        val d = hypot(delta.x, delta.y)
+                                                        if (d > maxDist) maxDist = d
+
+                                                        val rootPos = tileRootOrigin + ch.position
+                                                        lastRootPos = rootPos
+
+                                                        if (!leftFolderBounds) {
+                                                            innerDragDelta = delta
+                                                            val bounds = cardBoundsInRoot
+                                                            val outside = bounds.width > 1f && (
+                                                                rootPos.x < bounds.left ||
+                                                                    rootPos.x > bounds.right ||
+                                                                    rootPos.y < bounds.top ||
+                                                                    rootPos.y > bounds.bottom
+                                                                )
+                                                            if (outside) {
+                                                                leftFolderBounds = true
+                                                                draggingOutApp = app
+                                                                innerDragApp = null
+                                                                innerDragDelta = Offset.Zero
+                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                latestOnDragOutStart(app, rootPos)
+                                                            }
+                                                        } else {
+                                                            latestOnDragOutMove(rootPos)
+                                                        }
+                                                    }
+                                                } finally {
+                                                    innerDragApp = null
+                                                    innerDragDelta = Offset.Zero
+                                                    if (leftFolderBounds) {
+                                                        draggingOutApp = null
+                                                        latestOnDragOutEnd(lastRootPos)
+                                                    } else if (maxDist < slop * 1.6f) {
+                                                        menuShortcuts = appRepository.getAppShortcuts(app.packageName)
+                                                        menuAppPkg = app.packageName
+                                                    } else {
+                                                        latestOnDragOutCancel()
+                                                    }
+                                                }
+                                            }
+                                        }
                                 ) {
                                     AppIconTile(
                                         appInfo = app,
@@ -306,9 +444,16 @@ fun FolderOverlay(
                                         frameStyle = grid.iconFrame,
                                         showLabel = true,
                                         badgeCount = badgeCounts[app.packageName] ?: 0,
+                                        enableTouchHandling = false,
+                                        externalPressed = isInnerDraggingThis
+                                    )
+                                    AppContextDropdownMenu(
+                                        expanded = menuAppPkg == app.packageName,
+                                        appInfo = app,
+                                        shortcuts = menuShortcuts,
                                         showRemoveFromHome = true,
                                         appRepository = appRepository,
-                                        onClick = { onLaunchApp(app.packageName, app.activityName) },
+                                        onDismiss = { menuAppPkg = null },
                                         onRemoveFromHome = { onRemoveApp(app.packageName) },
                                         onPinToDock = { onPinToDock(app) },
                                         onHideApp = { onHideApp(app) }

@@ -240,10 +240,44 @@ class LauncherActivity : FragmentActivity() {
                                     viewModel.desktopRepository.addAppToFolder(folderPageIdx, folderItem.id, pkg)
                                 },
                                 onPinToDock = { app -> viewModel.pinToDock(app) },
-                                onHideApp = { app -> viewModel.hideApp(app) }
+                                onHideApp = { app -> viewModel.hideApp(app) },
+                                onDragOutStart = { appInfo, rootPos ->
+                                    viewModel.startFolderDragOut(folderPageIdx, folderItem.id, appInfo, rootPos)
+                                },
+                                onDragOutMove = { rootPos ->
+                                    viewModel.updateDragFingerPos(rootPos)
+                                },
+                                onDragOutEnd = { rootPos ->
+                                    val targetPage = viewModel.currentPage.value
+                                    val gridCfg = viewModel.settings.value.grid
+                                    val minRow = if (targetPage == 0) {
+                                        com.auralauncher.ai.data.DesktopRepository.protectedPageZeroRows(
+                                            gridCfg,
+                                            viewModel.settings.value.showClockHeader
+                                        )
+                                    } else 0
+                                    val (col, row, _) = mapRootPosToGridCell(
+                                        fingerRootPos = rootPos,
+                                        gridBounds = viewModel.gridBoundsInRoot,
+                                        columns = gridCfg.columns,
+                                        rows = gridCfg.rows,
+                                        minRow = minRow
+                                    )
+                                    viewModel.finishCrossPageDrag(
+                                        targetPageIndex = targetPage,
+                                        targetCol = col,
+                                        targetRow = row
+                                    )
+                                },
+                                onDragOutCancel = {
+                                    viewModel.cancelCrossPageDrag()
+                                }
                             )
                         }
                     }
+
+                    // Unified Cross-Page & Folder-Exit Floating Drag Ghost Overlay (always on top!)
+                    CrossPageDragOverlay(viewModel = viewModel)
 
                     // Swipe-up App Drawer
                     AnimatedVisibility(

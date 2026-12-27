@@ -21,7 +21,10 @@ import com.auralauncher.ai.model.WallpaperPreset
 import com.auralauncher.ai.model.WidgetGridItem
 import com.auralauncher.ai.system.ExternalAiBridge
 import com.auralauncher.ai.system.GitHubUpdater
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import com.auralauncher.ai.system.ParsedExternalLayout
+import com.auralauncher.ai.ui.launcher.mapRootPosToGridCell
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -161,6 +164,20 @@ class CoreLogicTest {
             .encodeToString(fullJson.toByteArray(Charsets.UTF_8))
         val decoded = ExternalAiBridge.decodeBase64Url(encoded).getOrThrow()
         assertEquals(fullJson, decoded)
+    }
+
+    @Test
+    fun mapRootPosToGridCellRespectsProtectedRowsAndCenterSnap() {
+        val bounds = Rect(left = 0f, top = 0f, right = 500f, bottom = 600f)
+        // Inside protected row 0 -> clamped to minRow = 3
+        val (c1, r1, _) = mapRootPosToGridCell(Offset(50f, 50f), bounds, columns = 5, rows = 6, minRow = 3)
+        assertEquals(0, c1)
+        assertEquals(3, r1)
+        // Center of col 2, row 4 -> exact snap, not between slots
+        val (c2, r2, between2) = mapRootPosToGridCell(Offset(250f, 450f), bounds, columns = 5, rows = 6, minRow = 0)
+        assertEquals(2, c2)
+        assertEquals(4, r2)
+        assertTrue(!between2)
     }
 
     @Test
