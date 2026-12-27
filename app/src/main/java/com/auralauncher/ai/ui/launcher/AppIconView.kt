@@ -245,11 +245,13 @@ fun AppIconTile(
     modifier: Modifier = Modifier,
     customLabel: String? = null,
     isEditMode: Boolean = false,
+    enableTouchHandling: Boolean = true,
+    externalPressed: Boolean = false,
     showRemoveFromHome: Boolean = false,
     showAddToHome: Boolean = false,
     showRemoveFromDock: Boolean = false,
     appRepository: AppRepository? = null,
-    onClick: () -> Unit,
+    onClick: () -> Unit = {},
     onRemoveFromHome: (() -> Unit)? = null,
     onAddToHome: (() -> Unit)? = null,
     onPinToDock: (() -> Unit)? = null,
@@ -258,7 +260,8 @@ fun AppIconTile(
 ) {
     val haptics = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
+    val internalPressed by interactionSource.collectIsPressedAsState()
+    val pressed = internalPressed || externalPressed
     var tapPulseTick by remember { mutableIntStateOf(0) }
     var pulsing by remember { mutableStateOf(false) }
 
@@ -272,7 +275,7 @@ fun AppIconTile(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            pressed -> 0.84f
+            pressed -> 0.86f
             pulsing -> 1.09f
             else -> 1f
         },
@@ -295,6 +298,25 @@ fun AppIconTile(
     var showMenu by remember { mutableStateOf(false) }
     var shortcuts by remember { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
 
+    val clickMod = if (enableTouchHandling) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                tapPulseTick++
+                onClick()
+            },
+            onLongClick = {
+                if (!isEditMode) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    shortcuts = appRepository?.getAppShortcuts(appInfo.packageName).orEmpty()
+                    showMenu = true
+                }
+            }
+        )
+    } else Modifier
+
     Box(
         modifier = modifier
             .graphicsLayer {
@@ -302,22 +324,7 @@ fun AppIconTile(
                 scaleY = scale
                 rotationZ = wiggleAngle
             }
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    tapPulseTick++
-                    onClick()
-                },
-                onLongClick = {
-                    if (!isEditMode) {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        shortcuts = appRepository?.getAppShortcuts(appInfo.packageName).orEmpty()
-                        showMenu = true
-                    }
-                }
-            ),
+            .then(clickMod),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -374,82 +381,117 @@ fun AppIconTile(
             }
         }
 
-        DropdownMenu(
-            expanded = showMenu,
-            onDismissRequest = { showMenu = false }
-        ) {
-            if (shortcuts.isNotEmpty() && appRepository != null) {
-                shortcuts.forEach { sc ->
-                    DropdownMenuItem(
-                        text = { Text(sc.shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        onClick = {
-                            showMenu = false
-                            appRepository.launchShortcut(sc.packageName, sc.id)
-                        }
-                    )
-                }
-                HorizontalDivider()
-            }
+        if (enableTouchHandling) {
+            AppContextDropdownMenu(
+                expanded = showMenu,
+                appInfo = appInfo,
+                shortcuts = shortcuts,
+                showAddToHome = showAddToHome,
+                showRemoveFromHome = showRemoveFromHome,
+                showRemoveFromDock = showRemoveFromDock,
+                appRepository = appRepository,
+                onDismiss = { showMenu = false },
+                onAddToHome = onAddToHome,
+                onRemoveFromHome = onRemoveFromHome,
+                onPinToDock = onPinToDock,
+                onRemoveFromDock = onRemoveFromDock,
+                onHideApp = onHideApp
+            )
+        }
+    }
+}
 
-            if (showAddToHome && onAddToHome != null) {
+@Composable
+fun AppContextDropdownMenu(
+    expanded: Boolean,
+    appInfo: AppInfo,
+    shortcuts: List<AppShortcutItem>,
+    showAddToHome: Boolean = false,
+    showRemoveFromHome: Boolean = false,
+    showRemoveFromDock: Boolean = false,
+    appRepository: AppRepository? = null,
+    onDismiss: () -> Unit,
+    onAddToHome: (() -> Unit)? = null,
+    onRemoveFromHome: (() -> Unit)? = null,
+    onPinToDock: (() -> Unit)? = null,
+    onRemoveFromDock: (() -> Unit)? = null,
+    onHideApp: (() -> Unit)? = null
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        if (shortcuts.isNotEmpty() && appRepository != null) {
+            shortcuts.forEach { sc ->
                 DropdownMenuItem(
-                    text = { Text("添加到桌面") },
-                    leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
-                    onClick = { showMenu = false; onAddToHome() }
-                )
-            }
-            if (showRemoveFromHome && onRemoveFromHome != null) {
-                DropdownMenuItem(
-                    text = { Text("从桌面移除") },
-                    leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = null) },
-                    onClick = { showMenu = false; onRemoveFromHome() }
-                )
-            }
-            if (showRemoveFromDock && onRemoveFromDock != null) {
-                DropdownMenuItem(
-                    text = { Text("移出 Dock 栏") },
-                    leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = null) },
-                    onClick = { showMenu = false; onRemoveFromDock() }
-                )
-            } else if (onPinToDock != null) {
-                DropdownMenuItem(
-                    text = { Text("固定到 Dock 栏") },
-                    leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
-                    onClick = { showMenu = false; onPinToDock() }
-                )
-            }
-            if (onHideApp != null) {
-                DropdownMenuItem(
-                    text = { Text("隐藏到隐私空间") },
-                    leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
-                    onClick = { showMenu = false; onHideApp() }
-                )
-            }
-            if (appRepository != null) {
-                DropdownMenuItem(
-                    text = { Text("应用信息") },
-                    leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                    text = { Text(sc.shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     onClick = {
-                        showMenu = false
-                        appRepository.openAppInfo(appInfo.packageName)
+                        onDismiss()
+                        appRepository.launchShortcut(sc.packageName, sc.id)
                     }
                 )
-                if (!appInfo.isSystemApp) {
-                    DropdownMenuItem(
-                        text = { Text("卸载应用", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            appRepository.requestUninstall(appInfo.packageName)
-                        }
-                    )
+            }
+            HorizontalDivider()
+        }
+
+        if (showAddToHome && onAddToHome != null) {
+            DropdownMenuItem(
+                text = { Text("添加到桌面") },
+                leadingIcon = { Icon(Icons.Rounded.Apps, contentDescription = null) },
+                onClick = { onDismiss(); onAddToHome() }
+            )
+        }
+        if (showRemoveFromHome && onRemoveFromHome != null) {
+            DropdownMenuItem(
+                text = { Text("从桌面移除") },
+                leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = null) },
+                onClick = { onDismiss(); onRemoveFromHome() }
+            )
+        }
+        if (showRemoveFromDock && onRemoveFromDock != null) {
+            DropdownMenuItem(
+                text = { Text("移出 Dock 栏") },
+                leadingIcon = { Icon(Icons.Rounded.RemoveCircleOutline, contentDescription = null) },
+                onClick = { onDismiss(); onRemoveFromDock() }
+            )
+        } else if (onPinToDock != null) {
+            DropdownMenuItem(
+                text = { Text("固定到 Dock 栏") },
+                leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                onClick = { onDismiss(); onPinToDock() }
+            )
+        }
+        if (onHideApp != null) {
+            DropdownMenuItem(
+                text = { Text("隐藏到隐私空间") },
+                leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
+                onClick = { onDismiss(); onHideApp() }
+            )
+        }
+        if (appRepository != null) {
+            DropdownMenuItem(
+                text = { Text("应用信息") },
+                leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    appRepository.openAppInfo(appInfo.packageName)
                 }
+            )
+            if (!appInfo.isSystemApp) {
+                DropdownMenuItem(
+                    text = { Text("卸载应用", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        appRepository.requestUninstall(appInfo.packageName)
+                    }
+                )
             }
         }
     }
@@ -468,11 +510,14 @@ fun FolderIconTile(
     showLabel: Boolean,
     badgeCounts: Map<String, Int>,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+    enableTouchHandling: Boolean = true,
+    externalPressed: Boolean = false,
+    onClick: () -> Unit = {},
     onLongClick: () -> Unit = {}
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
+    val internalPressed by interactionSource.collectIsPressedAsState()
+    val pressed = internalPressed || externalPressed
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.88f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioMediumBouncy),
@@ -485,17 +530,21 @@ fun FolderIconTile(
         folder.appPackages.mapNotNull { appsByPackage[it] }.take(4)
     }
 
+    val clickMod = if (enableTouchHandling) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick
+        )
+    } else Modifier
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .scale(scale)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
+            .then(clickMod)
             .padding(2.dp)
     ) {
         Box(contentAlignment = Alignment.TopEnd) {

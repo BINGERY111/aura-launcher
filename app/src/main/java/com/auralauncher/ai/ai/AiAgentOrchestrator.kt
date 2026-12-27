@@ -464,7 +464,8 @@ class AiAgentOrchestrator(
                 val queries = args["app_queries"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
                 val pkgs = queries.mapNotNull { appRepository.findBestMatch(it)?.packageName }.distinct()
                 if (pkgs.isEmpty()) return false to "未匹配到要加入文件夹的应用"
-                val cell = desktopRepository.findFirstFreeCell(0, 1, 1, grid) ?: (0 to 0)
+                val minRow = DesktopRepository.protectedPageZeroRows(grid, settingsRepository.settings.value.showClockHeader)
+                val cell = desktopRepository.findFirstFreeCell(0, 1, 1, grid, minRow) ?: (0 to minRow)
                 desktopRepository.updateLayout { layout ->
                     val pages = layout.pages.toMutableList()
                     val p0 = pages[0]

@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.auralauncher.ai.AuraApplication
+import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AppInfo
 import com.auralauncher.ai.model.FolderGridItem
@@ -12,6 +13,7 @@ import com.auralauncher.ai.model.OrganizePreviewState
 import com.auralauncher.ai.model.SwipeAction
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.system.AuraNotificationListener
+import com.auralauncher.ai.system.ReleaseInfo
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -101,16 +103,26 @@ class LauncherViewModel : ViewModel() {
     private val _localOrganizePreview = MutableStateFlow<OrganizePreviewState?>(null)
     val localOrganizePreview: StateFlow<OrganizePreviewState?> = _localOrganizePreview.asStateFlow()
 
+    private val _dismissedUpdateTag = MutableStateFlow<String?>(null)
+    val dismissedUpdateTag: StateFlow<String?> = _dismissedUpdateTag.asStateFlow()
+
     private val _events = MutableSharedFlow<LauncherUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<LauncherUiEvent> = _events.asSharedFlow()
 
     init {
-        // Silently check GitHub updates once on startup if user configured a GitHub repo
+        // Hardcoded silent OTA check on startup — automatically pops up dialog if a new release exists!
         viewModelScope.launch {
-            val upd = settings.value.updateConfig
-            if (upd.autoCheckOnStart && upd.repo.isNotBlank()) {
-                gitHubUpdater.checkForUpdates(upd)
-            }
+            gitHubUpdater.checkForUpdates(silent = true)
+        }
+    }
+
+    fun dismissUpdateDialog(tag: String) {
+        _dismissedUpdateTag.value = tag
+    }
+
+    fun downloadAndInstallUpdate(release: ReleaseInfo) {
+        viewModelScope.launch {
+            gitHubUpdater.downloadAndInstall(release)
         }
     }
 
@@ -229,8 +241,57 @@ class LauncherViewModel : ViewModel() {
     }
 
     fun addAppToCurrentPage(appInfo: AppInfo) {
-        desktopRepository.addAppToPage(appInfo, _currentPage.value, settings.value.grid)
+        desktopRepository.addAppToPage(
+            app = appInfo,
+            pageIndex = _currentPage.value,
+            grid = settings.value.grid,
+            showClockHeader = settings.value.showClockHeader
+        )
         _events.tryEmit(LauncherUiEvent.ShowToast("已将 ${appInfo.label} 添加到桌面"))
+    }
+
+    fun moveOrMergeItem(pageIndex: Int, itemId: String, targetCol: Int, targetRow: Int, suggestedFolderName: String) {
+        val minRow = if (pageIndex == 0) {
+            DesktopRepository.protectedPageZeroRows(settings.value.grid, settings.value.showClockHeader)
+        } else 0
+        val feedback = desktopRepository.moveOrMergeItem(
+            pageIndex = pageIndex,
+            itemId = itemId,
+            targetCol = targetCol,
+            targetRow = targetRow,
+            grid = settings.value.grid,
+            minRow = minRow,
+            suggestedFolderName = suggestedFolderName
+        )
+        if (!feedback.isNullOrBlank()) {
+            _events.tryEmit(LauncherUiEvent.ShowToast(feedback))
+        }
+    }
+
+    fun moveItemToAdjacentPage(fromPageIndex: Int, itemId: String, deltaPage: Int) {
+        val movedTo = desktopRepository.moveItemToAdjacentPage(
+            fromPageIndex = fromPageIndex,
+            itemId = itemId,
+            deltaPage = deltaPage,
+            grid = settings.value.grid,
+            showClockHeader = settings.value.showClockHeader
+        )
+        if (movedTo != null) {
+            _currentPage.value = movedTo
+            _events.tryEmit(LauncherUiEvent.ShowToast("已移至第 ${movedTo + 1} 页"))
+        } else {
+            _events.tryEmit(LauncherUiEvent.ShowToast("目标页面已满，无法移入"))
+        }
+    }
+
+    fun dissolveFolder(pageIndex: Int, folderId: String) {
+        desktopRepository.dissolveFolder(
+            pageIndex = pageIndex,
+            folderId = folderId,
+            grid = settings.value.grid,
+            showClockHeader = settings.value.showClockHeader
+        )
+        _events.tryEmit(LauncherUiEvent.ShowToast("已解散文件夹"))
     }
 
     fun pinToDock(appInfo: AppInfo) {

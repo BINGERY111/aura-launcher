@@ -7,7 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.auralauncher.ai.BuildConfig
-import com.auralauncher.ai.model.GitHubUpdateConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,6 +44,10 @@ sealed interface UpdateUiState {
     data class Error(val message: String) : UpdateUiState
 }
 
+/**
+ * Hardcoded official OTA updater bound to BINGERY111/aura-launcher.
+ * Zero user configuration required; automatically checks on launch and pops up when a new release exists.
+ */
 class GitHubUpdater(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -57,21 +60,12 @@ class GitHubUpdater(private val context: Context) {
     private val _state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val state: StateFlow<UpdateUiState> = _state.asStateFlow()
 
-    suspend fun checkForUpdates(config: GitHubUpdateConfig): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
-        val repo = config.repo.trim()
-            .removePrefix("https://github.com/")
-            .removePrefix("http://github.com/")
-            .trim('/')
-
-        if (!repo.contains("/") || repo.split("/").size != 2) {
-            val msg = "请先填写 GitHub 仓库地址（格式：用户名/仓库名，如 xxx/aura-launcher）"
-            _state.value = UpdateUiState.Error(msg)
-            return@withContext Result.failure(IllegalArgumentException(msg))
+    suspend fun checkForUpdates(silent: Boolean = false): Result<ReleaseInfo> = withContext(Dispatchers.IO) {
+        if (!silent) {
+            _state.value = UpdateUiState.Checking
         }
-
-        _state.value = UpdateUiState.Checking
         runCatching {
-            val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+            val apiUrl = "https://api.github.com/repos/$OFFICIAL_REPO/releases/latest"
             val req = Request.Builder()
                 .url(apiUrl)
                 .addHeader("Accept", "application/vnd.github+json")
@@ -83,8 +77,8 @@ class GitHubUpdater(private val context: Context) {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException(
                         when (resp.code) {
-                            404 -> "仓库 $repo 尚未发布任何 GitHub Release"
-                            403 -> "GitHub API 访问频率受限，请稍后再试"
+                            404 -> "暂未发现线上发布版本"
+                            403 -> "更新服务繁忙，请稍后再试"
                             else -> "检查更新失败 (HTTP ${resp.code})"
                         }
                     )
@@ -93,16 +87,16 @@ class GitHubUpdater(private val context: Context) {
                 val root = json.parseToJsonElement(body).jsonObject
                 val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val title = root["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { tag }
-                val changelog = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "包含体验与功能优化" }
+                val changelog = root["body"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "包含流畅度与新功能优化" }
                 val assets = root["assets"]?.jsonArray.orEmpty()
 
                 val apkAsset = assets.map { it.jsonObject }.firstOrNull { asset ->
                     val name = asset["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     name.endsWith(".apk", ignoreCase = true)
-                } ?: throw IllegalStateException("最新 Release ($tag) 中未找到 .apk 安装包附件")
+                } ?: throw IllegalStateException("版本 $tag 中未找到安装包附件")
 
                 val rawUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull
-                    ?: throw IllegalStateException("APK 下载地址为空")
+                    ?: throw IllegalStateException("安装包下载地址为空")
                 val fileName = apkAsset["name"]?.jsonPrimitive?.contentOrNull ?: "aura-launcher-$tag.apk"
                 val size = apkAsset["size"]?.jsonPrimitive?.longOrNull ?: 0L
 
@@ -118,63 +112,78 @@ class GitHubUpdater(private val context: Context) {
                     apkSizeBytes = size,
                     isNewer = newer
                 )
-                _state.value = if (newer) UpdateUiState.Available(info) else UpdateUiState.UpToDate(currentVer)
+                _state.value = when {
+                    newer -> UpdateUiState.Available(info)
+                    !silent -> UpdateUiState.UpToDate(currentVer)
+                    else -> _state.value
+                }
                 info
             }
         }.onFailure { e ->
-            _state.value = UpdateUiState.Error(e.message ?: "检查更新失败")
+            if (!silent) {
+                _state.value = UpdateUiState.Error(e.message ?: "检查更新失败")
+            }
         }
     }
 
-    suspend fun downloadAndInstall(release: ReleaseInfo, config: GitHubUpdateConfig): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun downloadAndInstall(release: ReleaseInfo): Result<File> = withContext(Dispatchers.IO) {
         _state.value = UpdateUiState.Downloading(release, 0f)
-        runCatching {
-            val targetUrl = if (config.useMirrorForDownload && config.mirrorPrefix.isNotBlank()) {
-                config.mirrorPrefix.trim().trimEnd('/') + "/" + release.apkDownloadUrl
+        val candidateUrls = listOf(
+            "$MIRROR_PREFIX${release.apkDownloadUrl}",
+            release.apkDownloadUrl
+        )
+        var lastError: Throwable? = null
+        for (url in candidateUrls) {
+            val attempt = runCatching { downloadSingle(url, release) }
+            if (attempt.isSuccess) {
+                val apkFile = attempt.getOrThrow()
+                _state.value = UpdateUiState.ReadyToInstall(release, apkFile)
+                launchApkInstaller(apkFile)
+                return@withContext Result.success(apkFile)
             } else {
-                release.apkDownloadUrl
+                lastError = attempt.exceptionOrNull()
             }
+        }
+        val err = lastError ?: IllegalStateException("下载安装包失败")
+        _state.value = UpdateUiState.Error("下载失败：${err.message}")
+        Result.failure(err)
+    }
 
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, release.apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
-            if (outFile.exists()) outFile.delete()
+    private fun downloadSingle(targetUrl: String, release: ReleaseInfo): File {
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val outFile = File(dir, release.apkFileName.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+        if (outFile.exists()) outFile.delete()
 
-            val req = Request.Builder()
-                .url(targetUrl)
-                .addHeader("User-Agent", "AuraLauncher/${BuildConfig.VERSION_NAME}")
-                .build()
+        val req = Request.Builder()
+            .url(targetUrl)
+            .addHeader("User-Agent", "AuraLauncher/${BuildConfig.VERSION_NAME}")
+            .build()
 
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("下载失败 (HTTP ${resp.code})")
-                }
-                val body = resp.body ?: throw IllegalStateException("下载响应体为空")
-                val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
-                var downloaded = 0L
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IllegalStateException("空响应体")
+            val total = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
+            var downloaded = 0L
 
-                body.byteStream().use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            if (total > 0) {
-                                val pct = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                _state.value = UpdateUiState.Downloading(release, pct)
-                            }
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var read: Int
+                    while (input.read(buffer).also { read = it } != -1) {
+                        output.write(buffer, 0, read)
+                        downloaded += read
+                        if (total > 0) {
+                            val pct = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                            _state.value = UpdateUiState.Downloading(release, pct)
                         }
                     }
                 }
             }
-
-            require(outFile.length() > 300_000L) { "下载的 APK 文件异常不完整，请关闭镜像或重试" }
-            _state.value = UpdateUiState.ReadyToInstall(release, outFile)
-            launchApkInstaller(outFile)
-            outFile
-        }.onFailure { e ->
-            _state.value = UpdateUiState.Error("下载失败：${e.message}")
         }
+        require(outFile.length() > 300_000L) { "安装包体积校验失败" }
+        return outFile
     }
 
     fun launchApkInstaller(apkFile: File): Boolean {
@@ -200,6 +209,9 @@ class GitHubUpdater(private val context: Context) {
     }
 
     companion object {
+        const val OFFICIAL_REPO = "BINGERY111/aura-launcher"
+        const val MIRROR_PREFIX = "https://ghfast.top/"
+
         fun compareSemVer(remoteTag: String, localVersion: String): Int {
             val rParts = remoteTag.trim().removePrefix("v").removePrefix("V")
                 .substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }

@@ -1,6 +1,7 @@
 package com.auralauncher.ai
 
 import com.auralauncher.ai.ai.AiToolRegistry
+import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.data.PinyinMatcher
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AiOrganizePlan
@@ -103,6 +104,13 @@ class CoreLogicTest {
         val decoded = json.decodeFromString<AiConfig>(encoded)
         assertEquals(ThinkingDepth.HIGH, decoded.thinkingDepth)
         assertEquals("deepseek-v4-pro", decoded.model)
+    }
+
+    @Test
+    fun pageZeroProtectedRowsAlwaysPreserveSmartHub() {
+        assertEquals(3, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 6), showClockHeader = true))
+        assertEquals(2, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 5), showClockHeader = true))
+        assertEquals(0, DesktopRepository.protectedPageZeroRows(GridConfig(columns = 5, rows = 6), showClockHeader = false))
     }
 
     @Test

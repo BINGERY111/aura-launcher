@@ -52,7 +52,9 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,9 +85,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.ai.DeepSeekClient
+import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.model.WallpaperPreset
 import com.auralauncher.ai.system.HomeQuickMetrics
+import com.auralauncher.ai.system.ReleaseInfo
 import com.auralauncher.ai.system.UpdateUiState
 import com.auralauncher.ai.ui.ai.DeepSeekModelAndThinkingSection
 import com.auralauncher.ai.ui.theme.AiGlowPillSurface
@@ -126,6 +130,7 @@ fun HomeScreen(
     val isEditMode by viewModel.isEditMode.collectAsState()
     val currentPageState by viewModel.currentPage.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val dismissedUpdateTag by viewModel.dismissedUpdateTag.collectAsState()
 
     val pageCount = layout.pages.size.coerceAtLeast(1)
     val pagerState = rememberPagerState(initialPage = currentPageState.coerceIn(0, pageCount - 1)) { pageCount }
@@ -134,6 +139,7 @@ fun HomeScreen(
     val rootView = LocalView.current
 
     var showQuickApiDialog by remember { mutableStateOf(false) }
+    var isDraggingItem by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
         viewModel.setCurrentPage(pagerState.currentPage)
@@ -222,7 +228,7 @@ fun HomeScreen(
                                 verticalGestureHandled = false
                             },
                             onVerticalDrag = { _, dragAmount ->
-                                if (isEditMode || verticalGestureHandled) return@detectVerticalDragGestures
+                                if (isEditMode || isDraggingItem || verticalGestureHandled) return@detectVerticalDragGestures
                                 accumulatedVerticalDrag += dragAmount
                                 if (accumulatedVerticalDrag < -95f) {
                                     verticalGestureHandled = true
@@ -262,10 +268,14 @@ fun HomeScreen(
                     ) {
                         HorizontalPager(
                             state = pagerState,
+                            userScrollEnabled = !isDraggingItem,
                             beyondViewportPageCount = 1,
                             modifier = Modifier.fillMaxSize()
                         ) { pageIdx ->
                             val page = layout.pages.getOrNull(pageIdx) ?: return@HorizontalPager
+                            val protectedTopRows = if (pageIdx == 0) {
+                                DesktopRepository.protectedPageZeroRows(settings.grid, settings.showClockHeader)
+                            } else 0
 
                             Box(
                                 modifier = Modifier
@@ -274,32 +284,32 @@ fun HomeScreen(
                                         (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
                                     }
                             ) {
-                            // Page 1 Flagship Smart Dashboard (Clock, Next Alarm, Battery/Net, Memo/Notifications, Auto-hiding DeepSeek API Prompt)
-                            if (pageIdx == 0 && settings.showClockHeader && !isEditMode) {
-                                val topOccupied = page.items.any { it.row < 3 }
-                                if (!topOccupied) {
-                                    PageOneSmartHub(
-                                        viewModel = viewModel,
-                                        isDefaultLauncher = isDefaultLauncher,
-                                        isDeepSeekConfigured = aiConfig.isConfigured,
-                                        unreadCount = badgeCounts.values.sum(),
-                                        latestMemoTitle = memos.firstOrNull()?.title,
-                                        updateState = updateState,
-                                        onRequestDefaultHome = onRequestDefaultHome,
-                                        onConfigureDeepSeek = { showQuickApiDialog = true },
-                                        onOpenUpdateSettings = { viewModel.openSettings(initialSection = 3) },
-                                        onSummarizeNotifications = { viewModel.askAiSummarizeNotifications() },
-                                        onQuickFlashlight = { viewModel.toggleFlashlightQuick() },
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .padding(top = 10.dp, start = 16.dp, end = 16.dp)
-                                    )
-                                }
+                            // Page 1 Permanent Protected Smart Hub (Clock, Flashlight, Settings, Next Alarm, Battery/Status, Auto-hiding DeepSeek API Prompt)
+                            // NEVER disappears after AI organize!
+                            if (pageIdx == 0 && settings.showClockHeader && !isEditMode && !isDraggingItem) {
+                                PageOneSmartHub(
+                                    viewModel = viewModel,
+                                    isDefaultLauncher = isDefaultLauncher,
+                                    isDeepSeekConfigured = aiConfig.isConfigured,
+                                    unreadCount = badgeCounts.values.sum(),
+                                    latestMemoTitle = memos.firstOrNull()?.title,
+                                    updateState = updateState,
+                                    onRequestDefaultHome = onRequestDefaultHome,
+                                    onConfigureDeepSeek = { showQuickApiDialog = true },
+                                    onOpenUpdateSettings = { viewModel.openSettings(initialSection = 3) },
+                                    onSummarizeNotifications = { viewModel.askAiSummarizeNotifications() },
+                                    onQuickFlashlight = { viewModel.toggleFlashlightQuick() },
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+                                )
                             }
 
                             DesktopPageGrid(
                                 page = page,
                                 pageIndex = pageIdx,
+                                totalPages = pageCount,
+                                protectedTopRows = protectedTopRows,
                                 grid = settings.grid,
                                 appsByPackage = appsByPackage,
                                 badgeCounts = badgeCounts,
@@ -309,10 +319,17 @@ fun HomeScreen(
                                 appRepository = viewModel.appRepository,
                                 widgetHostManager = viewModel.widgetHostManager,
                                 isEditMode = isEditMode,
+                                onDraggingChanged = { dragging -> isDraggingItem = dragging },
                                 onLaunchApp = { pkg, act -> viewModel.launchApp(pkg, act, context) },
                                 onOpenFolder = { folder -> viewModel.openFolder(pageIdx, folder) },
-                                onMoveOrMergeItem = { id, c, r ->
-                                    viewModel.desktopRepository.moveOrMergeItem(pageIdx, id, c, r, settings.grid)
+                                onMoveOrMergeItem = { id, c, r, folderName ->
+                                    viewModel.moveOrMergeItem(pageIdx, id, c, r, folderName)
+                                },
+                                onMoveItemToAdjacentPage = { id, delta ->
+                                    viewModel.moveItemToAdjacentPage(pageIdx, id, delta)
+                                },
+                                onDissolveFolder = { folderId ->
+                                    viewModel.dissolveFolder(pageIdx, folderId)
                                 },
                                 onRemoveItem = { id ->
                                     viewModel.desktopRepository.removeItemFromPage(pageIdx, id)
@@ -437,6 +454,92 @@ fun HomeScreen(
             },
             onDismiss = { showQuickApiDialog = false }
         )
+    }
+
+    // Automatic OTA Update Popup Dialog — automatically pops up on desktop whenever a new release is pushed!
+    val showAutoUpdateDialog = when (val st = updateState) {
+        is UpdateUiState.Available -> dismissedUpdateTag != st.release.tagName
+        is UpdateUiState.Downloading -> true
+        is UpdateUiState.ReadyToInstall -> true
+        else -> false
+    }
+    if (showAutoUpdateDialog) {
+        AutoUpdatePopupDialog(
+            updateState = updateState,
+            onDownload = { release -> viewModel.downloadAndInstallUpdate(release) },
+            onInstallReady = { file -> viewModel.gitHubUpdater.launchApkInstaller(file) },
+            onDismiss = { tag -> viewModel.dismissUpdateDialog(tag) }
+        )
+    }
+}
+
+@Composable
+private fun AutoUpdatePopupDialog(
+    updateState: UpdateUiState,
+    onDownload: (ReleaseInfo) -> Unit,
+    onInstallReady: (java.io.File) -> Unit,
+    onDismiss: (String) -> Unit
+) {
+    when (updateState) {
+        is UpdateUiState.Available -> {
+            val rel = updateState.release
+            AlertDialog(
+                onDismissRequest = { onDismiss(rel.tagName) },
+                title = { Text("🎉 发现灵枢桌面新版本 ${rel.tagName}") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(rel.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(rel.changelog.take(500), fontSize = 12.5.sp, lineHeight = 18.sp)
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onDownload(rel) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraBlue)
+                    ) { Text("立即下载更新") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onDismiss(rel.tagName) }) { Text("稍后提醒") }
+                }
+            )
+        }
+        is UpdateUiState.Downloading -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("正在下载 ${updateState.release.tagName}...") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("下载进度：${(updateState.progress * 100).toInt()}%", fontSize = 13.sp)
+                        LinearProgressIndicator(
+                            progress = { updateState.progress },
+                            color = AuraCyan,
+                            modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                        )
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+        is UpdateUiState.ReadyToInstall -> {
+            AlertDialog(
+                onDismissRequest = { onDismiss(updateState.release.tagName) },
+                title = { Text("新版本 ${updateState.release.tagName} 已就绪") },
+                text = { Text("安装包已下载完成，点击立即拉起系统安装覆盖升级。", fontSize = 13.sp) },
+                confirmButton = {
+                    Button(
+                        onClick = { onInstallReady(updateState.apkFile) },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraMint, contentColor = Color(0xFF061A18))
+                    ) { Text("立即安装", fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { onDismiss(updateState.release.tagName) }) { Text("稍后") }
+                }
+            )
+        }
+        else -> Unit
     }
 }
 

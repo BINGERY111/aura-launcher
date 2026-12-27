@@ -260,8 +260,8 @@ private fun FourGridSettingsHub(
                 )
                 HubGridTile(
                     icon = Icons.Rounded.SystemUpdate,
-                    title = "手势与远程更新",
-                    subtitle = "GitHub 推送下载更新、手势、隐私锁与备份",
+                    title = "手势与更新",
+                    subtitle = "手势、隐私锁、桌面快照备份与版本更新",
                     badge = when (val st = updateState) {
                         is UpdateUiState.Available -> "发现新版 ${st.release.tagName}"
                         else -> "v${BuildConfig.VERSION_NAME}"
@@ -918,7 +918,7 @@ private fun FramesWallpapersEffectsScreen(
                 SwitchRow("显示图标名称", "关闭后呈现极简无字图标", grid.showLabels) { v ->
                     app.settingsRepository.updateSettings { it.copy(grid = it.grid.copy(showLabels = v)) }
                 }
-                SwitchRow("首页顶部时钟、闹钟与提醒卡片", "保持第一页不拥挤、重要信息一目了然", settings.showClockHeader) { v ->
+                SwitchRow("首页顶部时钟、闹钟与状态卡片", "永久固定在首屏上方，AI 整理绝不会清除或遮挡", settings.showClockHeader) { v ->
                     app.settingsRepository.updateSettings { it.copy(showClockHeader = v) }
                 }
                 SwitchRow("显示底部悬浮 AI 胶囊", "包含搜索、一键整理与语音球", settings.showAiCapsule) { v ->
@@ -957,8 +957,6 @@ private fun GesturesPrivacyUpdateScreen(
     val updateState by app.gitHubUpdater.state.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var repoInput by remember(settings.updateConfig.repo) { mutableStateOf(settings.updateConfig.repo) }
-    var mirrorInput by remember(settings.updateConfig.mirrorPrefix) { mutableStateOf(settings.updateConfig.mirrorPrefix) }
     var pinDraft by remember { mutableStateOf("") }
 
     LazyColumn(
@@ -966,81 +964,31 @@ private fun GesturesPrivacyUpdateScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. GitHub Remote OTA Update Section
+        // 1. Hardcoded Automatic Update Status Card (no external config exposed!)
         item {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = AuraMint)
                     Spacer(Modifier.width(8.dp))
-                    Text("GitHub 远程推送更新 (OTA)", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                    Text("软件版本与自动更新", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "当前版本：v${BuildConfig.VERSION_NAME}。源码已内置 .github/workflows/release.yml，推代码打标签（如 v1.2.0）到 GitHub 即可自动打包 Release，手机端直接一键拉取更新！",
-                    color = Color.White.copy(alpha = 0.68f),
+                    "当前版本：灵枢桌面 v${BuildConfig.VERSION_NAME}。已内置自动更新通道，后续有新版本发布时将在桌面自动弹出更新提醒，无需手动配置。",
+                    color = Color.White.copy(alpha = 0.7f),
                     fontSize = 12.sp,
-                    lineHeight = 17.sp
+                    lineHeight = 17.5.sp
                 )
                 Spacer(Modifier.height(10.dp))
 
-                OutlinedTextField(
-                    value = repoInput,
-                    onValueChange = { repoInput = it },
-                    label = { Text("GitHub 仓库（格式：用户名/仓库名）") },
-                    placeholder = { Text("例如：yourname/aura-launcher") },
-                    singleLine = true,
+                Button(
+                    enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
+                    onClick = {
+                        scope.launch { app.gitHubUpdater.checkForUpdates(silent = false) }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
                     modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = mirrorInput,
-                    onValueChange = { mirrorInput = it },
-                    label = { Text("国内下载加速镜像前缀（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                SwitchRow("使用镜像加速下载 APK", "国内网络推荐开启，下载失败时可关闭直连 GitHub", settings.updateConfig.useMirrorForDownload) { v ->
-                    app.settingsRepository.updateSettings {
-                        it.copy(updateConfig = it.updateConfig.copy(useMirrorForDownload = v))
-                    }
-                }
-                SwitchRow("启动桌面时自动静默检查更新", "检测到新版后在首屏弹出优雅提示条", settings.updateConfig.autoCheckOnStart) { v ->
-                    app.settingsRepository.updateSettings {
-                        it.copy(updateConfig = it.updateConfig.copy(autoCheckOnStart = v))
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    OutlinedButton(
-                        onClick = {
-                            app.settingsRepository.updateSettings {
-                                it.copy(
-                                    updateConfig = it.updateConfig.copy(
-                                        repo = repoInput.trim(),
-                                        mirrorPrefix = mirrorInput.trim()
-                                    )
-                                )
-                            }
-                            onShowToast("GitHub 更新仓库已保存")
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("保存仓库", color = AuraCyan) }
-
-                    Button(
-                        enabled = updateState !is UpdateUiState.Checking && updateState !is UpdateUiState.Downloading,
-                        onClick = {
-                            val nextCfg = settings.updateConfig.copy(
-                                repo = repoInput.trim(),
-                                mirrorPrefix = mirrorInput.trim()
-                            )
-                            app.settingsRepository.updateSettings { it.copy(updateConfig = nextCfg) }
-                            scope.launch { app.gitHubUpdater.checkForUpdates(nextCfg) }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("立即检查更新") }
-                }
+                ) { Text("立即检查更新") }
 
                 Spacer(Modifier.height(10.dp))
                 when (val st = updateState) {
@@ -1048,7 +996,7 @@ private fun GesturesPrivacyUpdateScreen(
                     UpdateUiState.Checking -> {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = AuraCyan)
-                            Text("正在连接 GitHub Releases 检查最新版本...", color = Color.White.copy(alpha = 0.8f), fontSize = 12.5.sp)
+                            Text("正在检查最新版本...", color = Color.White.copy(alpha = 0.8f), fontSize = 12.5.sp)
                         }
                     }
                     is UpdateUiState.UpToDate -> {
@@ -1068,13 +1016,11 @@ private fun GesturesPrivacyUpdateScreen(
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 onClick = {
-                                    scope.launch {
-                                        app.gitHubUpdater.downloadAndInstall(st.release, settings.updateConfig)
-                                    }
+                                    scope.launch { app.gitHubUpdater.downloadAndInstall(st.release) }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AuraMint, contentColor = Color(0xFF061A18)),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("下载并安装新版 APK", fontWeight = FontWeight.Bold) }
+                            ) { Text("立即下载并安装", fontWeight = FontWeight.Bold) }
                         }
                     }
                     is UpdateUiState.Downloading -> {

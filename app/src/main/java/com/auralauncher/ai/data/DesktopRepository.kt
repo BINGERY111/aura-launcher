@@ -53,6 +53,21 @@ class DesktopRepository(private val context: Context) {
         loadFromDiskSync()
     }
 
+    companion object {
+        /**
+         * Rows reserved at the top of Page 0 for the permanent Clock, Flashlight, Settings,
+         * Alarm & Battery Smart Hub so AI organize & dragging never cover or hide it.
+         */
+        fun protectedPageZeroRows(grid: GridConfig, showClockHeader: Boolean): Int {
+            if (!showClockHeader) return 0
+            return when {
+                grid.rows >= 6 -> 3
+                grid.rows == 5 -> 2
+                else -> 1
+            }
+        }
+    }
+
     private fun loadFromDiskSync() {
         if (layoutFile.exists()) {
             runCatching {
@@ -62,7 +77,7 @@ class DesktopRepository(private val context: Context) {
                     _layout.value = migrated
                     isInitializedFromDisk = true
                     if (migrated !== decoded) {
-                        saveSnapshotInternal("升级清爽首屏前备份", decoded)
+                        saveSnapshotInternal("修复首页保留区前备份", decoded)
                         persistLayoutAsync(migrated)
                     }
                 }
@@ -76,26 +91,38 @@ class DesktopRepository(private val context: Context) {
     }
 
     /**
-     * Migrates v1 layouts where Page 0 had too many icons into a clean, airy Page 0
-     * (at most 8 key apps in lower rows, leaving room for clock/alarm/status/AI banner).
+     * Ensures Page 0's top Smart Hub rows (0..2) are never occupied by icons from older versions
+     * or earlier AI organize runs — rescues them cleanly to Page 0 bottom or Page 2!
      */
     private fun migrateToAiryPageOneIfNeeded(layout: DesktopLayout): DesktopLayout {
-        if (layout.version >= 2) return layout
-        val page0 = layout.pages.firstOrNull() ?: return layout.copy(version = 2)
+        val page0 = layout.pages.firstOrNull() ?: return layout.copy(version = 3)
+        val hasTopOverlap = page0.items.any { it !is WidgetGridItem && it.row < 3 }
+        if (layout.version >= 3 && !hasTopOverlap) return layout
+
         val widgetsOn0 = page0.items.filterIsInstance<WidgetGridItem>()
         val nonWidgets = page0.items.filterNot { it is WidgetGridItem }
-        if (nonWidgets.size <= 8) return layout.copy(version = 2)
+        val inBottom = nonWidgets.filter { it.row >= 3 }.toMutableList()
+        val displaced = nonWidgets.filter { it.row < 3 }
 
-        val keptOn0 = nonWidgets.take(8).mapIndexed { idx, item ->
-            val c = idx % 4
-            val r = 4 + (idx / 4)
-            repositionItem(item, c, r)
+        val overflow = mutableListOf<DesktopItem>()
+        for (item in displaced) {
+            var placed = false
+            for (r in 3 until 6) {
+                for (c in 0 until 5) {
+                    if (!isRegionOccupied(widgetsOn0 + inBottom, c, r, item.spanX, item.spanY, null)) {
+                        inBottom.add(repositionItem(item, c, r))
+                        placed = true
+                        break
+                    }
+                }
+                if (placed) break
+            }
+            if (!placed) overflow.add(item)
         }
-        val overflow = nonWidgets.drop(8)
-        val nextPages = layout.pages.toMutableList()
-        nextPages[0] = page0.copy(items = widgetsOn0 + keptOn0)
 
-        // Move overflow items cleanly onto page 1
+        val nextPages = layout.pages.toMutableList()
+        nextPages[0] = page0.copy(items = widgetsOn0 + inBottom)
+
         if (overflow.isNotEmpty()) {
             val page1Existing = if (nextPages.size > 1) nextPages[1].items.toMutableList() else mutableListOf()
             var col = 0
@@ -117,7 +144,7 @@ class DesktopRepository(private val context: Context) {
                 nextPages.add(DesktopPage("page_1", "更多应用", page1Existing))
             }
         }
-        return layout.copy(version = 2, pages = nextPages, updatedAt = System.currentTimeMillis())
+        return layout.copy(version = 3, pages = nextPages, updatedAt = System.currentTimeMillis())
     }
 
     fun populateDefaultLayoutIfEmpty(apps: List<AppInfo>, grid: GridConfig) {
@@ -308,9 +335,16 @@ class DesktopRepository(private val context: Context) {
         parsed
     }
 
-    fun findFirstFreeCell(pageIndex: Int, spanX: Int, spanY: Int, grid: GridConfig): Pair<Int, Int>? {
+    fun findFirstFreeCell(
+        pageIndex: Int,
+        spanX: Int,
+        spanY: Int,
+        grid: GridConfig,
+        minRow: Int = 0
+    ): Pair<Int, Int>? {
         val page = _layout.value.pages.getOrNull(pageIndex) ?: return null
-        for (r in 0..(grid.rows - spanY)) {
+        val startR = minRow.coerceIn(0, (grid.rows - spanY).coerceAtLeast(0))
+        for (r in startR..(grid.rows - spanY)) {
             for (c in 0..(grid.columns - spanX)) {
                 if (!isRegionOccupied(page.items, c, r, spanX, spanY, excludeId = null)) {
                     return c to r
@@ -337,8 +371,14 @@ class DesktopRepository(private val context: Context) {
         return false
     }
 
-    fun addAppToPage(app: AppInfo, pageIndex: Int, grid: GridConfig): Boolean {
-        val cell = findFirstFreeCell(pageIndex, 1, 1, grid)
+    fun addAppToPage(
+        app: AppInfo,
+        pageIndex: Int,
+        grid: GridConfig,
+        showClockHeader: Boolean = true
+    ): Boolean {
+        val minRow = if (pageIndex == 0) protectedPageZeroRows(grid, showClockHeader) else 0
+        val cell = findFirstFreeCell(pageIndex, 1, 1, grid, minRow)
         val targetPage = if (cell != null) pageIndex else _layout.value.pages.size
         updateLayout { layout ->
             val pages = layout.pages.toMutableList()
@@ -401,17 +441,21 @@ class DesktopRepository(private val context: Context) {
         itemId: String,
         targetCol: Int,
         targetRow: Int,
-        grid: GridConfig
-    ) {
+        grid: GridConfig,
+        minRow: Int = 0,
+        suggestedFolderName: String = "新分类"
+    ): String? {
+        var feedback: String? = null
         updateLayout { layout ->
             val pages = layout.pages.toMutableList()
             val page = pages.getOrNull(pageIndex) ?: return@updateLayout layout
             val moving = page.items.firstOrNull { it.id == itemId } ?: return@updateLayout layout
 
             val c = targetCol.coerceIn(0, (grid.columns - moving.spanX).coerceAtLeast(0))
-            val r = targetRow.coerceIn(0, (grid.rows - moving.spanY).coerceAtLeast(0))
+            val maxRow = (grid.rows - moving.spanY).coerceAtLeast(minRow)
+            val r = targetRow.coerceIn(minRow.coerceAtMost(maxRow), maxRow)
 
-            // Check if dropping an App onto another App or Folder -> Create or append to Folder!
+            // Check if dropping an App onto another App or Folder -> Auto-create or append to Folder!
             val occupant = page.items.firstOrNull {
                 it.id != moving.id &&
                     c >= it.col && c < it.col + it.spanX &&
@@ -419,16 +463,20 @@ class DesktopRepository(private val context: Context) {
             }
 
             if (moving is AppGridItem && occupant is AppGridItem) {
+                val folderAccents = listOf(0xFF56CCF2, 0xFF7CF2C6, 0xFFFFB86C, 0xFFC792EA, 0xFFFF7A90, 0xFF4F8CFF)
+                val accent = folderAccents[(occupant.col + occupant.row) % folderAccents.size]
                 val mergedFolder = FolderGridItem(
                     id = "folder_${UUID.randomUUID().toString().take(8)}",
-                    name = "新建文件夹",
+                    name = suggestedFolderName.ifBlank { "新分类" },
                     appPackages = listOf(occupant.packageName, moving.packageName).distinct(),
+                    accentHex = accent,
                     col = occupant.col,
                     row = occupant.row
                 )
                 val updatedItems = page.items
                     .filterNot { it.id == moving.id || it.id == occupant.id } + mergedFolder
                 pages[pageIndex] = page.copy(items = updatedItems)
+                feedback = "已自动归纳为文件夹「${mergedFolder.name}」"
                 return@updateLayout layout.copy(pages = pages)
             }
 
@@ -440,10 +488,11 @@ class DesktopRepository(private val context: Context) {
                     .filterNot { it.id == moving.id }
                     .map { if (it.id == occupant.id) updatedFolder else it }
                 pages[pageIndex] = page.copy(items = updatedItems)
+                feedback = "已归入「${occupant.name}」"
                 return@updateLayout layout.copy(pages = pages)
             }
 
-            // If target region is free, move there; if occupied by single same-size item, swap
+            // If target region is free, move there; if occupied by single same-size item (including Folder <-> App or Folder <-> Folder), swap cleanly!
             val occupied = isRegionOccupied(page.items, c, r, moving.spanX, moving.spanY, excludeId = moving.id)
             if (!occupied) {
                 val updatedItems = page.items.map { item ->
@@ -460,6 +509,87 @@ class DesktopRepository(private val context: Context) {
                 }
                 pages[pageIndex] = page.copy(items = updatedItems)
             }
+            layout.copy(pages = pages)
+        }
+        return feedback
+    }
+
+    fun moveItemToAdjacentPage(
+        fromPageIndex: Int,
+        itemId: String,
+        deltaPage: Int,
+        grid: GridConfig,
+        showClockHeader: Boolean = true
+    ): Int? {
+        val targetIndex = fromPageIndex + deltaPage
+        if (targetIndex < 0) return null
+        var movedTo: Int? = null
+        updateLayout { layout ->
+            val pages = layout.pages.toMutableList()
+            val fromPage = pages.getOrNull(fromPageIndex) ?: return@updateLayout layout
+            val moving = fromPage.items.firstOrNull { it.id == itemId } ?: return@updateLayout layout
+
+            while (pages.size <= targetIndex) {
+                pages.add(DesktopPage("page_${UUID.randomUUID().toString().take(6)}", "第 ${pages.size + 1} 页"))
+            }
+            val destPage = pages[targetIndex]
+            val minRow = if (targetIndex == 0) protectedPageZeroRows(grid, showClockHeader) else 0
+            var freeCell: Pair<Int, Int>? = null
+            for (r in minRow..(grid.rows - moving.spanY).coerceAtLeast(minRow)) {
+                for (c in 0..(grid.columns - moving.spanX).coerceAtLeast(0)) {
+                    if (!isRegionOccupied(destPage.items, c, r, moving.spanX, moving.spanY, null)) {
+                        freeCell = c to r
+                        break
+                    }
+                }
+                if (freeCell != null) break
+            }
+            val (c, r) = freeCell ?: return@updateLayout layout
+            pages[fromPageIndex] = fromPage.copy(items = fromPage.items.filterNot { it.id == itemId })
+            pages[targetIndex] = destPage.copy(items = destPage.items + repositionItem(moving, c, r))
+            movedTo = targetIndex
+            layout.copy(pages = pages)
+        }
+        return movedTo
+    }
+
+    fun dissolveFolder(
+        pageIndex: Int,
+        folderId: String,
+        grid: GridConfig,
+        showClockHeader: Boolean = true
+    ) {
+        updateLayout { layout ->
+            val pages = layout.pages.toMutableList()
+            val page = pages.getOrNull(pageIndex) ?: return@updateLayout layout
+            val folder = page.items.firstOrNull { it is FolderGridItem && it.id == folderId } as? FolderGridItem
+                ?: return@updateLayout layout
+
+            val remainingItems = page.items.filterNot { it.id == folderId }.toMutableList()
+            val minRow = if (pageIndex == 0) protectedPageZeroRows(grid, showClockHeader) else 0
+            var firstPlaced = false
+            for (pkg in folder.appPackages) {
+                val candidate = if (!firstPlaced) {
+                    firstPlaced = true
+                    AppGridItem("app_${UUID.randomUUID().toString().take(8)}", pkg, "", null, folder.col, folder.row)
+                } else {
+                    var free: Pair<Int, Int>? = null
+                    for (r in minRow until grid.rows) {
+                        for (c in 0 until grid.columns) {
+                            if (!isRegionOccupied(remainingItems, c, r, 1, 1, null)) {
+                                free = c to r
+                                break
+                            }
+                        }
+                        if (free != null) break
+                    }
+                    free?.let { (c, r) ->
+                        AppGridItem("app_${UUID.randomUUID().toString().take(8)}", pkg, "", null, c, r)
+                    }
+                }
+                if (candidate != null) remainingItems.add(candidate)
+            }
+            pages[pageIndex] = page.copy(items = remainingItems)
             layout.copy(pages = pages)
         }
     }
