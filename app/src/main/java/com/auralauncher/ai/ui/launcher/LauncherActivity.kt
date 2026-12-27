@@ -242,7 +242,10 @@ class LauncherActivity : FragmentActivity() {
                                 onPinToDock = { app -> viewModel.pinToDock(app) },
                                 onHideApp = { app -> viewModel.hideApp(app) },
                                 onDragOutStart = { appInfo, rootPos ->
-                                    viewModel.startFolderDragOut(folderPageIdx, folderItem.id, appInfo, rootPos)
+                                    viewModel.startFolderDragOut(folderPageIdx, folderItem.id, appInfo, rootPos, stillInsideFolder = true)
+                                },
+                                onDragOutExitedBounds = {
+                                    viewModel.markFolderDragExited()
                                 },
                                 onDragOutMove = { rootPos ->
                                     viewModel.updateDragFingerPos(rootPos)

@@ -48,7 +48,8 @@ sealed interface CrossPageDragOrigin {
 data class CrossPageDragSession(
     val origin: CrossPageDragOrigin,
     val fingerRootPos: Offset,
-    val createdTrailingPage: Boolean = false
+    val createdTrailingPage: Boolean = false,
+    val stillInsideFolder: Boolean = false
 )
 
 sealed interface LauncherUiEvent {
@@ -352,12 +353,26 @@ class LauncherViewModel : ViewModel() {
         )
     }
 
-    fun startFolderDragOut(folderPageIndex: Int, folderId: String, appInfo: AppInfo, fingerRootPos: Offset) {
+    fun startFolderDragOut(
+        folderPageIndex: Int,
+        folderId: String,
+        appInfo: AppInfo,
+        fingerRootPos: Offset,
+        stillInsideFolder: Boolean = true
+    ) {
         _activeDrag.value = CrossPageDragSession(
             origin = CrossPageDragOrigin.FolderAppOrigin(folderPageIndex, folderId, appInfo),
             fingerRootPos = fingerRootPos,
-            createdTrailingPage = false
+            createdTrailingPage = false,
+            stillInsideFolder = stillInsideFolder
         )
+    }
+
+    fun markFolderDragExited() {
+        val cur = _activeDrag.value ?: return
+        if (cur.stillInsideFolder) {
+            _activeDrag.value = cur.copy(stillInsideFolder = false)
+        }
     }
 
     fun updateDragFingerPos(fingerRootPos: Offset) {
@@ -373,6 +388,7 @@ class LauncherViewModel : ViewModel() {
      */
     fun triggerEdgeFlip(direction: EdgeFlipDirection): Int? {
         val session = _activeDrag.value ?: return null
+        if (session.stillInsideFolder) return null
         val curPage = _currentPage.value
         val pageCount = layout.value.pages.size.coerceAtLeast(1)
         return when (direction) {
@@ -392,10 +408,8 @@ class LauncherViewModel : ViewModel() {
                     val newIdx = desktopRepository.addEmptyPage()
                     _activeDrag.value = session.copy(createdTrailingPage = true)
                     _currentPage.value = newIdx
-                    _events.tryEmit(LauncherUiEvent.ShowToast("已新建第 ${newIdx + 1} 页（本次最多新增 1 页）"))
                     newIdx
                 } else {
-                    _events.tryEmit(LauncherUiEvent.ShowToast("单次拖动最多新增 1 页"))
                     null
                 }
             }
@@ -432,7 +446,7 @@ class LauncherViewModel : ViewModel() {
                     "NEXT_PAGE" -> moveItemToAdjacentPage(origin.sourcePageIndex, origin.item.id, +1)
                     "REMOVE" -> desktopRepository.removeItemFromPage(origin.sourcePageIndex, origin.item.id)
                     else -> {
-                        val fb = desktopRepository.moveItemToPageAndCell(
+                        desktopRepository.moveItemToPageAndCell(
                             fromPageIndex = origin.sourcePageIndex,
                             itemId = origin.item.id,
                             toPageIndex = targetPageIndex,
@@ -442,13 +456,12 @@ class LauncherViewModel : ViewModel() {
                             minRow = minRow,
                             suggestedFolderName = suggestedFolderName
                         )
-                        if (!fb.isNullOrBlank()) _events.tryEmit(LauncherUiEvent.ShowToast(fb))
                     }
                 }
             }
             is CrossPageDragOrigin.FolderAppOrigin -> {
                 _openFolder.value = null
-                val fb = desktopRepository.extractAppFromFolderToPage(
+                desktopRepository.extractAppFromFolderToPage(
                     folderPageIndex = origin.folderPageIndex,
                     folderId = origin.folderId,
                     app = origin.appInfo,
@@ -459,7 +472,6 @@ class LauncherViewModel : ViewModel() {
                     minRow = minRow,
                     suggestedFolderName = suggestedFolderName
                 )
-                if (!fb.isNullOrBlank()) _events.tryEmit(LauncherUiEvent.ShowToast(fb))
             }
         }
         desktopRepository.removeEmptyTrailingPages()

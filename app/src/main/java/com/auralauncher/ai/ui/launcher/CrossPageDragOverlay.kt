@@ -138,7 +138,8 @@ fun CrossPageDragOverlay(
         val edgeThresholdPx = with(density) { 44.dp.toPx() }
 
         val finger = session.fingerRootPos
-        val edgeDir = when {
+        val activeOnDesktop = !session.stillInsideFolder
+        val edgeDir = if (!activeOnDesktop) EdgeFlipDirection.NONE else when {
             finger.x < edgeThresholdPx && currentPage > 0 -> EdgeFlipDirection.LEFT
             finger.x > screenW - edgeThresholdPx -> EdgeFlipDirection.RIGHT
             else -> EdgeFlipDirection.NONE
@@ -159,24 +160,20 @@ fun CrossPageDragOverlay(
             }
         }
 
-        // Visual glowing edge auto-flip indicators!
+        // Visual glowing edge auto-flip indicators (minimal icon-only dynamic feedback, zero cluttered text!)
         if (edgeDir == EdgeFlipDirection.LEFT) {
             EdgeFlipGlowBar(
                 isLeft = true,
-                label = "← 第 ${currentPage} 页",
+                isAddPage = false,
                 accent = AuraCyan,
                 modifier = Modifier.align(Alignment.CenterStart)
             )
-        } else if (edgeDir == EdgeFlipDirection.RIGHT) {
+        } else if (edgeDir == EdgeFlipDirection.RIGHT && canFlipRight) {
             val isNewPage = currentPage + 1 >= pageCount
             EdgeFlipGlowBar(
                 isLeft = false,
-                label = when {
-                    !isNewPage -> "第 ${currentPage + 2} 页 →"
-                    !session.createdTrailingPage -> "新建一页 →"
-                    else -> "最多+1页"
-                },
-                accent = if (isNewPage && session.createdTrailingPage) AuraAmber else AuraMint,
+                isAddPage = isNewPage,
+                accent = if (isNewPage) AuraMint else AuraCyan,
                 modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
@@ -190,7 +187,7 @@ fun CrossPageDragOverlay(
             mapRootPosToGridCell(finger, gridBounds, grid.columns, grid.rows, minRow)
         } else Triple(0, minRow, false)
 
-        if (gridBounds.width > 1f && gridBounds.height > 1f && edgeDir == EdgeFlipDirection.NONE) {
+        if (activeOnDesktop && gridBounds.width > 1f && gridBounds.height > 1f && edgeDir == EdgeFlipDirection.NONE) {
             val cellW = gridBounds.width / grid.columns
             val cellH = gridBounds.height / grid.rows
             val currentPageObj = layout.pages.getOrNull(currentPage)
@@ -269,14 +266,14 @@ fun CrossPageDragOverlay(
             }
         }
 
-        // Draw the lifted, finger-following floating icon ghost!
+        // Draw the lifted, finger-following floating icon ghost (NEVER clipped by folder/grid!)
         val ghostHalfPx = with(density) { 42.dp.toPx() }
-        val pullX = if (gridBounds.width > 1f && !isBetweenSlots && edgeDir == EdgeFlipDirection.NONE) {
+        val pullX = if (activeOnDesktop && gridBounds.width > 1f && !isBetweenSlots && edgeDir == EdgeFlipDirection.NONE) {
             val cellW = gridBounds.width / grid.columns
             val slotCenterX = gridBounds.left + (snapCol + 0.5f) * cellW
             (slotCenterX - finger.x) * 0.24f
         } else 0f
-        val pullY = if (gridBounds.height > 1f && !isBetweenSlots && edgeDir == EdgeFlipDirection.NONE) {
+        val pullY = if (activeOnDesktop && gridBounds.height > 1f && !isBetweenSlots && edgeDir == EdgeFlipDirection.NONE) {
             val cellH = gridBounds.height / grid.rows
             val slotCenterY = gridBounds.top + (snapRow + 0.5f) * cellH
             (slotCenterY - finger.y) * 0.24f
@@ -292,9 +289,9 @@ fun CrossPageDragOverlay(
                 }
                 .size(84.dp)
                 .graphicsLayer {
-                    scaleX = if (isBetweenSlots) 1.12f else 1.18f
-                    scaleY = if (isBetweenSlots) 1.12f else 1.18f
-                    rotationZ = if (isBetweenSlots) spinAngle else 0f
+                    scaleX = if (activeOnDesktop && !isBetweenSlots) 1.18f else 1.14f
+                    scaleY = if (activeOnDesktop && !isBetweenSlots) 1.18f else 1.14f
+                    rotationZ = if (activeOnDesktop && isBetweenSlots) spinAngle else 0f
                     alpha = 0.96f
                 },
             contentAlignment = Alignment.Center
@@ -361,46 +358,37 @@ fun CrossPageDragOverlay(
 @Composable
 private fun EdgeFlipGlowBar(
     isLeft: Boolean,
-    label: String,
+    isAddPage: Boolean,
     accent: Color,
     modifier: Modifier = Modifier
 ) {
     val brush = if (isLeft) {
-        Brush.horizontalGradient(listOf(accent.copy(alpha = 0.55f), Color.Transparent))
+        Brush.horizontalGradient(listOf(accent.copy(alpha = 0.52f), Color.Transparent))
     } else {
-        Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.55f)))
+        Brush.horizontalGradient(listOf(Color.Transparent, accent.copy(alpha = 0.52f)))
     }
     Box(
         modifier = modifier
-            .width(56.dp)
-            .fillMaxHeight(0.75f)
-            .clip(RoundedCornerShape(if (isLeft) 0.dp else 20.dp, if (isLeft) 20.dp else 0.dp, if (isLeft) 20.dp else 0.dp, if (isLeft) 0.dp else 20.dp))
+            .width(38.dp)
+            .fillMaxHeight(0.68f)
+            .clip(RoundedCornerShape(if (isLeft) 0.dp else 18.dp, if (isLeft) 18.dp else 0.dp, if (isLeft) 18.dp else 0.dp, if (isLeft) 0.dp else 18.dp))
             .background(brush)
             .border(
                 width = 1.dp,
-                color = accent.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(if (isLeft) 0.dp else 20.dp, if (isLeft) 20.dp else 0.dp, if (isLeft) 20.dp else 0.dp, if (isLeft) 0.dp else 20.dp)
+                color = accent.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(if (isLeft) 0.dp else 18.dp, if (isLeft) 18.dp else 0.dp, if (isLeft) 18.dp else 0.dp, if (isLeft) 0.dp else 18.dp)
             ),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = when {
-                    label.startsWith("新建") -> Icons.Rounded.Add
-                    isLeft -> Icons.AutoMirrored.Rounded.ArrowBack
-                    else -> Icons.AutoMirrored.Rounded.ArrowForward
-                },
-                contentDescription = label,
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
-            )
-            Text(
-                text = label,
-                color = Color.White,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
+        Icon(
+            imageVector = when {
+                isAddPage -> Icons.Rounded.Add
+                isLeft -> Icons.AutoMirrored.Rounded.ArrowBack
+                else -> Icons.AutoMirrored.Rounded.ArrowForward
+            },
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(22.dp)
+        )
     }
 }

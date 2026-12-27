@@ -1,8 +1,10 @@
 package com.auralauncher.ai.ui.launcher
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -64,6 +66,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -98,24 +101,27 @@ fun FolderOverlay(
     onPinToDock: (AppInfo) -> Unit,
     onHideApp: (AppInfo) -> Unit,
     onDragOutStart: (AppInfo, Offset) -> Unit = { _, _ -> },
+    onDragOutExitedBounds: () -> Unit = {},
     onDragOutMove: (Offset) -> Unit = {},
     onDragOutEnd: (Offset) -> Unit = {},
     onDragOutCancel: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeInsetPx = with(density) { 14.dp.toPx() }
     var editingName by remember(folder.id) { mutableStateOf(false) }
     var nameDraft by remember(folder.id, folder.name) { mutableStateOf(folder.name) }
     var pickingApps by remember(folder.id) { mutableStateOf(false) }
 
-    // Folder drag-out tracking: keeps gesture coroutine alive while card visually hides!
+    // Folder drag-out tracking: unclipped ghost starts IMMEDIATELY on long-press so grid never clips it!
     var cardBoundsInRoot by remember(folder.id) { mutableStateOf(Rect.Zero) }
-    var draggingOutApp by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
-    var innerDragApp by remember(folder.id) { mutableStateOf<AppInfo?>(null) }
-    var innerDragDelta by remember(folder.id) { mutableStateOf(Offset.Zero) }
+    var exitedFolder by remember(folder.id) { mutableStateOf(false) }
+    var draggingPkg by remember(folder.id) { mutableStateOf<String?>(null) }
     var menuAppPkg by remember(folder.id) { mutableStateOf<String?>(null) }
     var menuShortcuts by remember(folder.id) { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
 
     val latestOnDragOutStart by rememberUpdatedState(onDragOutStart)
+    val latestOnDragOutExited by rememberUpdatedState(onDragOutExitedBounds)
     val latestOnDragOutMove by rememberUpdatedState(onDragOutMove)
     val latestOnDragOutEnd by rememberUpdatedState(onDragOutEnd)
     val latestOnDragOutCancel by rememberUpdatedState(onDragOutCancel)
@@ -159,13 +165,28 @@ fun FolderOverlay(
         )
     }
 
-    val isDraggingOut = draggingOutApp != null
+    val exitFade by animateFloatAsState(
+        targetValue = if (exitedFolder) 0f else 1f,
+        animationSpec = tween(150),
+        label = "folderExitFade"
+    )
+    val exitScale by animateFloatAsState(
+        targetValue = if (exitedFolder) 0.88f else 1f,
+        animationSpec = tween(150),
+        label = "folderExitScale"
+    )
+    val scrimColor by animateColorAsState(
+        targetValue = if (exitedFolder) Color.Transparent else Color(0x9C050914),
+        animationSpec = tween(150),
+        label = "folderScrim"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (isDraggingOut) Color.Transparent else Color(0x9C050914))
+            .background(scrimColor)
             .then(
-                if (isDraggingOut) Modifier else Modifier.clickable(
+                if (exitedFolder) Modifier else Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismiss
@@ -177,16 +198,16 @@ fun FolderOverlay(
         Box(
             modifier = Modifier
                 .fillMaxWidth(0.89f)
-                .heightIn(min = 250.dp, max = 530.dp)
+                .heightIn(min = 160.dp, max = 500.dp)
                 .onGloballyPositioned { coords ->
-                    if (!isDraggingOut) {
+                    if (!exitedFolder) {
                         cardBoundsInRoot = coords.boundsInRoot()
                     }
                 }
                 .graphicsLayer {
-                    scaleX = if (isDraggingOut) 0.86f else cardScale.value
-                    scaleY = if (isDraggingOut) 0.86f else cardScale.value
-                    alpha = if (isDraggingOut) 0f else cardAlpha.value
+                    scaleX = cardScale.value * exitScale
+                    scaleY = cardScale.value * exitScale
+                    alpha = cardAlpha.value * exitFade
                     translationY = cardOffsetY.value
                 }
                 .clip(shape)
@@ -319,7 +340,7 @@ fun FolderOverlay(
                                 val itemScale = remember(folder.id, app.packageName) { Animatable(0.72f) }
                                 val itemAlpha = remember(folder.id, app.packageName) { Animatable(0f) }
                                 var tileRootOrigin by remember(folder.id, app.packageName) { mutableStateOf(Offset.Zero) }
-                                val isInnerDraggingThis = innerDragApp?.packageName == app.packageName
+                                val isDraggingThis = draggingPkg == app.packageName
                                 LaunchedEffect(folder.id, app.packageName) {
                                     delay((idx.coerceAtMost(11)) * 18L)
                                     launch {
@@ -337,13 +358,9 @@ fun FolderOverlay(
                                             tileRootOrigin = coords.positionInRoot()
                                         }
                                         .graphicsLayer {
-                                            scaleX = if (isInnerDraggingThis) 1.15f else itemScale.value
-                                            scaleY = if (isInnerDraggingThis) 1.15f else itemScale.value
-                                            alpha = itemAlpha.value
-                                            if (isInnerDraggingThis) {
-                                                translationX = innerDragDelta.x
-                                                translationY = innerDragDelta.y
-                                            }
+                                            scaleX = itemScale.value
+                                            scaleY = itemScale.value
+                                            alpha = if (isDraggingThis) 0.22f else itemAlpha.value
                                         }
                                         .pointerInput(folder.id, app.packageName) {
                                             awaitEachGesture {
@@ -353,7 +370,7 @@ fun FolderOverlay(
                                                 var movedBeforeHold = false
                                                 var liftedBeforeHold = false
 
-                                                val finishedBefore = withTimeoutOrNull(240L) {
+                                                val finishedBefore = withTimeoutOrNull(220L) {
                                                     while (true) {
                                                         val ev = awaitPointerEvent()
                                                         val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
@@ -377,13 +394,16 @@ fun FolderOverlay(
                                                 }
                                                 if (!triggeredHold) return@awaitEachGesture
 
-                                                // Long-press activated inside folder!
+                                                // Immediately launch UNCLIPPED floating ghost in CrossPageDragOverlay!
+                                                // Never clipped by LazyVerticalGrid or dark folder card borders!
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                innerDragApp = app
-                                                innerDragDelta = Offset.Zero
+                                                val dragStartOrigin = tileRootOrigin
+                                                var lastRootPos = dragStartOrigin + startPos
+                                                draggingPkg = app.packageName
+                                                latestOnDragOutStart(app, lastRootPos)
+
                                                 var maxDist = 0f
                                                 var leftFolderBounds = false
-                                                var lastRootPos = tileRootOrigin + startPos
 
                                                 try {
                                                     while (true) {
@@ -396,37 +416,34 @@ fun FolderOverlay(
                                                         val d = hypot(delta.x, delta.y)
                                                         if (d > maxDist) maxDist = d
 
-                                                        val rootPos = tileRootOrigin + ch.position
+                                                        val rootPos = dragStartOrigin + ch.position
                                                         lastRootPos = rootPos
+                                                        latestOnDragOutMove(rootPos)
 
                                                         if (!leftFolderBounds) {
-                                                            innerDragDelta = delta
-                                                            val bounds = cardBoundsInRoot
-                                                            val outside = bounds.width > 1f && (
-                                                                rootPos.x < bounds.left ||
-                                                                    rootPos.x > bounds.right ||
-                                                                    rootPos.y < bounds.top ||
-                                                                    rootPos.y > bounds.bottom
+                                                            val b = cardBoundsInRoot
+                                                            // Trigger exit cleanly the instant the icon edge touches the folder border!
+                                                            val touchingOrOutsideEdge = b.width > 1f && (
+                                                                rootPos.x < b.left + edgeInsetPx ||
+                                                                    rootPos.x > b.right - edgeInsetPx ||
+                                                                    rootPos.y < b.top + edgeInsetPx ||
+                                                                    rootPos.y > b.bottom - edgeInsetPx
                                                                 )
-                                                            if (outside) {
+                                                            if (touchingOrOutsideEdge) {
                                                                 leftFolderBounds = true
-                                                                draggingOutApp = app
-                                                                innerDragApp = null
-                                                                innerDragDelta = Offset.Zero
-                                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                latestOnDragOutStart(app, rootPos)
+                                                                exitedFolder = true
+                                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                latestOnDragOutExited()
                                                             }
-                                                        } else {
-                                                            latestOnDragOutMove(rootPos)
                                                         }
                                                     }
                                                 } finally {
-                                                    innerDragApp = null
-                                                    innerDragDelta = Offset.Zero
+                                                    draggingPkg = null
                                                     if (leftFolderBounds) {
-                                                        draggingOutApp = null
+                                                        // Keep exitedFolder = true so FolderOverlay stays invisible during AnimatedVisibility teardown!
                                                         latestOnDragOutEnd(lastRootPos)
                                                     } else if (maxDist < slop * 1.6f) {
+                                                        latestOnDragOutCancel()
                                                         menuShortcuts = appRepository.getAppShortcuts(app.packageName)
                                                         menuAppPkg = app.packageName
                                                     } else {
@@ -444,8 +461,7 @@ fun FolderOverlay(
                                         frameStyle = grid.iconFrame,
                                         showLabel = true,
                                         badgeCount = badgeCounts[app.packageName] ?: 0,
-                                        enableTouchHandling = false,
-                                        externalPressed = isInnerDraggingThis
+                                        enableTouchHandling = false
                                     )
                                     AppContextDropdownMenu(
                                         expanded = menuAppPkg == app.packageName,
