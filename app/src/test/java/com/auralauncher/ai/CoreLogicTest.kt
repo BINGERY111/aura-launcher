@@ -6,6 +6,7 @@ import com.auralauncher.ai.data.PinyinMatcher
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AiOrganizePlan
 import com.auralauncher.ai.model.AppGridItem
+import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.DesktopLayout
 import com.auralauncher.ai.model.DesktopPage
 import com.auralauncher.ai.model.DockItem
@@ -96,12 +97,17 @@ class CoreLogicTest {
     @Test
     fun deepSeekConfigWithThinkingDepthSerializesCleanly() {
         val cfg = AiConfig(
+            assistantMode = AssistantMode.SYSTEM_ASSISTANT,
+            externalAssistantPackage = "com.google.android.apps.bard",
+            externalAssistantLabel = "Gemini",
             baseUrl = "https://api.deepseek.com",
             model = "deepseek-v4-pro",
             thinkingDepth = ThinkingDepth.HIGH
         )
         val encoded = json.encodeToString(cfg)
         val decoded = json.decodeFromString<AiConfig>(encoded)
+        assertEquals(AssistantMode.SYSTEM_ASSISTANT, decoded.assistantMode)
+        assertEquals("Gemini", decoded.externalAssistantLabel)
         assertEquals(ThinkingDepth.HIGH, decoded.thinkingDepth)
         assertEquals("deepseek-v4-pro", decoded.model)
     }

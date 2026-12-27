@@ -1,13 +1,20 @@
 package com.auralauncher.ai.ui.launcher
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -39,16 +46,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,17 +82,29 @@ import com.auralauncher.ai.model.FolderGridItem
 import com.auralauncher.ai.model.GridConfig
 import com.auralauncher.ai.model.WidgetGridItem
 import com.auralauncher.ai.system.WidgetHostManager
+import com.auralauncher.ai.ui.theme.AuraAmber
+import com.auralauncher.ai.ui.theme.AuraBlue
 import com.auralauncher.ai.ui.theme.AuraCoral
 import com.auralauncher.ai.ui.theme.AuraCyan
 import com.auralauncher.ai.ui.theme.AuraMint
 import com.auralauncher.ai.ui.theme.AuraViolet
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private enum class TopDropAction {
     NONE, PREV_PAGE, REMOVE, NEXT_PAGE
 }
+
+private val SlotMarqueeNormalBrush = Brush.sweepGradient(
+    listOf(AuraCyan, Color.White, AuraBlue, AuraViolet, Color.Transparent, AuraCyan)
+)
+private val SlotMarqueeMergeBrush = Brush.sweepGradient(
+    listOf(AuraMint, Color.White, AuraAmber, AuraCyan, Color.Transparent, AuraMint)
+)
 
 @Composable
 fun DesktopPageGrid(
@@ -117,10 +141,19 @@ fun DesktopPageGrid(
     var pressedItemId by remember(page.id) { mutableStateOf<String?>(null) }
     var dragDelta by remember(page.id) { mutableStateOf(Offset.Zero) }
     var hoveredCell by remember(page.id) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var isBetweenSlots by remember(page.id) { mutableStateOf(false) }
+    var magneticPullOffset by remember(page.id) { mutableStateOf(Offset.Zero) }
     var topDropAction by remember(page.id) { mutableStateOf(TopDropAction.NONE) }
 
     var menuItemId by remember(page.id) { mutableStateOf<String?>(null) }
     var menuShortcuts by remember(page.id) { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
+
+    // Keep latest mutable props via rememberUpdatedState so active drag coroutines NEVER restart mid-drag!
+    val latestPage by rememberUpdatedState(page)
+    val latestIsEditMode by rememberUpdatedState(isEditMode)
+    val latestTotalPages by rememberUpdatedState(totalPages)
+    val latestProtectedRows by rememberUpdatedState(protectedTopRows)
+    val latestAppsByPkg by rememberUpdatedState(appsByPackage)
 
     DisposableEffect(page.id) {
         onDispose { onDraggingChanged(false) }
@@ -130,6 +163,17 @@ fun DesktopPageGrid(
         page.items.firstOrNull { it.id == draggingItemId }
     }
 
+    // Active ONLY while dragging: 1 shared clock drives BOTH the neon running LED ring AND between-slots spin!
+    val dragAnimAngleState: State<Float>? = if (draggingItemId != null) {
+        val inf = rememberInfiniteTransition(label = "dragEffects")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
+            label = "marqueeSpin"
+        )
+    } else null
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val totalWidthPx = with(density) { maxWidth.toPx() }
         val cellWidthDp = maxWidth / grid.columns
@@ -138,13 +182,14 @@ fun DesktopPageGrid(
         val cellHeightPx = with(density) { cellHeightDp.toPx() }
         val topDropZoneHeightPx = with(density) { 64.dp.toPx() }
 
-        // Alignment grid dots + glowing folder-merge / drop target highlight while dragging or in Edit Mode
+        // Alignment grid dots + Glowing Running-Lights Marquee Ring when snapped onto a valid drop slot!
         if (isEditMode || draggingItemId != null) {
             val minRow = protectedTopRows.coerceIn(0, (grid.rows - 1).coerceAtLeast(0))
             for (r in minRow until grid.rows) {
                 for (c in 0 until grid.columns) {
-                    val isHovered = topDropAction == TopDropAction.NONE && hoveredCell == (c to r)
-                    val targetOccupant = if (isHovered && draggingItem != null) {
+                    val isHoveredSlot = topDropAction == TopDropAction.NONE && hoveredCell == (c to r)
+                    val isSnappedGlow = isHoveredSlot && !isBetweenSlots
+                    val targetOccupant = if (isHoveredSlot && draggingItem != null) {
                         page.items.firstOrNull {
                             it.id != draggingItem.id &&
                                 c >= it.col && c < it.col + it.spanX &&
@@ -160,32 +205,57 @@ fun DesktopPageGrid(
                             .size(cellWidthDp, cellHeightDp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (isHovered) {
+                        if (isSnappedGlow) {
+                            // Surrounding flashing neon running-lights ring ("四周一圈灯绕着闪")
                             Box(
-                                modifier = Modifier
-                                    .size(cellWidthDp - 6.dp, cellHeightDp - 6.dp)
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(
-                                        if (willMergeIntoFolder) AuraMint.copy(alpha = 0.22f)
-                                        else AuraCyan.copy(alpha = 0.16f)
-                                    )
-                                    .border(
-                                        width = if (willMergeIntoFolder) 2.2.dp else 1.5.dp,
-                                        brush = Brush.linearGradient(
-                                            if (willMergeIntoFolder) listOf(AuraMint, AuraCyan, AuraViolet)
-                                            else listOf(AuraCyan, AuraCyan.copy(alpha = 0.6f))
-                                        ),
-                                        shape = RoundedCornerShape(22.dp)
-                                    ),
+                                modifier = Modifier.size(cellWidthDp - 4.dp, cellHeightDp - 4.dp),
                                 contentAlignment = Alignment.TopCenter
                             ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val angle = dragAnimAngleState?.value ?: 0f
+                                    val rad = 22.dp.toPx()
+                                    val w = size.width
+                                    val h = size.height
+
+                                    // Soft glowing fill
+                                    drawRoundRect(
+                                        color = (if (willMergeIntoFolder) AuraMint else AuraCyan).copy(alpha = 0.18f),
+                                        cornerRadius = CornerRadius(rad, rad)
+                                    )
+                                    // Rotating neon chase light border
+                                    rotate(angle) {
+                                        drawRoundRect(
+                                            brush = if (willMergeIntoFolder) SlotMarqueeMergeBrush else SlotMarqueeNormalBrush,
+                                            cornerRadius = CornerRadius(rad, rad),
+                                            style = Stroke(width = 3.2.dp.toPx())
+                                        )
+                                    }
+                                    // 4 flashing chase LED beads orbiting along the perimeter!
+                                    val ledColors = if (willMergeIntoFolder) {
+                                        listOf(AuraMint, Color.White, AuraAmber, AuraCyan)
+                                    } else {
+                                        listOf(AuraCyan, Color.White, AuraViolet, AuraBlue)
+                                    }
+                                    for (b in 0 until 4) {
+                                        val theta = ((angle + b * 90f) * PI / 180.0)
+                                        val cx = w * 0.5f + cos(theta).toFloat() * (w * 0.46f)
+                                        val cy = h * 0.5f + sin(theta).toFloat() * (h * 0.46f)
+                                        val pulse = 0.65f + 0.35f * kotlin.math.abs(sin(theta * 2.0)).toFloat()
+                                        drawCircle(
+                                            color = ledColors[b].copy(alpha = pulse),
+                                            radius = 4.2.dp.toPx(),
+                                            center = Offset(cx.coerceIn(4f, w - 4f), cy.coerceIn(4f, h - 4f))
+                                        )
+                                    }
+                                }
+
                                 if (willMergeIntoFolder) {
                                     Row(
                                         modifier = Modifier
-                                            .padding(top = 2.dp)
+                                            .padding(top = 3.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xDD0B1E2E))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            .background(Color(0xE6091C2B))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -198,17 +268,25 @@ fun DesktopPageGrid(
                                         Text(
                                             if (targetOccupant is FolderGridItem) "归入" else "归纳",
                                             color = AuraMint,
-                                            fontSize = 9.sp,
+                                            fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
                             }
+                        } else if (isHoveredSlot) {
+                            // Subtle guide preview while floating/spinning between two slots
+                            Box(
+                                modifier = Modifier
+                                    .size(cellWidthDp - 12.dp, cellHeightDp - 12.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(20.dp))
+                            )
                         } else {
                             Box(
                                 modifier = Modifier
                                     .size(4.dp)
-                                    .background(Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .background(Color.White.copy(alpha = 0.24f), CircleShape)
                             )
                         }
                     }
@@ -216,7 +294,7 @@ fun DesktopPageGrid(
             }
         }
 
-        // Top Floating Drop Bar while dragging any App or Folder (Move to Prev/Next Page or Remove)
+        // Top Floating Drop Bar while dragging any App or Folder
         AnimatedVisibility(
             visible = draggingItem != null && draggingItem !is WidgetGridItem,
             enter = fadeIn() + slideInVertically { -it },
@@ -230,8 +308,8 @@ fun DesktopPageGrid(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xE00A1224))
-                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(22.dp))
+                    .background(Color(0xE60A1224))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(22.dp))
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -268,33 +346,47 @@ fun DesktopPageGrid(
             val itemHeightDp = cellHeightDp * item.spanY
 
             val liftScale by animateFloatAsState(
-                targetValue = if (isDragging) 1.15f else 1f,
+                targetValue = when {
+                    isDragging && !isBetweenSlots -> 1.16f // slightly larger magnetic snap pop
+                    isDragging -> 1.12f
+                    else -> 1f
+                },
                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 460f),
                 label = "dragLiftScale"
             )
 
-            // Unified stationary pointerInput for Apps & Folders:
-            // - Short tap -> Launch App / Open Folder
-            // - Immediate swipe -> Yields cleanly to HorizontalPager & swipe-up drawer
-            // - Hold & lift without moving -> Opens Quick Context Menu (Shortcuts / Dissolve Folder / Dock / Hide)
-            // - Hold & drag -> Lifts item, moves freely, auto-merges App onto App/Folder, moves Folder freely, or drops onto top action bar!
+            // Smooth elastic magnetic pull toward nearest slot center ("粘黏感")
+            val pullX by animateFloatAsState(
+                targetValue = if (isDragging) magneticPullOffset.x else 0f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f),
+                label = "stickyPullX"
+            )
+            val pullY by animateFloatAsState(
+                targetValue = if (isDragging) magneticPullOffset.y else 0f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f),
+                label = "stickyPullY"
+            )
+
+            // CRITICAL FIX:
+            // 1. Key pointerInput ONLY on item.id & geometry — NEVER on isEditMode so active drag NEVER gets killed mid-flight!
+            // 2. Consume `down` so parent HomeScreen's detectTapGestures(onLongPress) NEVER toggles EditMode while holding an icon!
             val unifiedGestureMod = if (item !is WidgetGridItem || isEditMode) {
-                Modifier.pointerInput(
-                    item.id, item.col, item.row, pageIndex, totalPages, protectedTopRows,
-                    cellWidthPx, cellHeightPx, isEditMode
-                ) {
+                Modifier.pointerInput(item.id, item.col, item.row, pageIndex, cellWidthPx, cellHeightPx) {
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        // Consume down so parent wallpaper long-press does NOT fire on icons!
+                        // (HorizontalPager & vertical drag detectors use requireUnconsumed=false so swipes still work seamlessly!)
+                        down.consume()
+
                         val startPos = down.position
                         val slop = viewConfiguration.touchSlop
-                        val holdMs = if (isEditMode) 170L else 330L
+                        val holdMs = if (latestIsEditMode) 150L else 280L
 
                         pressedItemId = item.id
                         var triggeredLongPress = false
                         var movedBeforeLongPress = false
                         var liftedBeforeLongPress = false
 
-                        // Phase 1: Distinguish Tap vs Swipe vs Long-Press
                         try {
                             withTimeout(holdMs) {
                                 while (true) {
@@ -318,12 +410,11 @@ fun DesktopPageGrid(
                         pressedItemId = null
 
                         if (liftedBeforeLongPress && !movedBeforeLongPress) {
-                            // Clean quick tap!
-                            if (!isEditMode) {
+                            if (!latestIsEditMode) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 when (item) {
                                     is AppGridItem -> {
-                                        appsByPackage[item.packageName]?.let { a ->
+                                        latestAppsByPkg[item.packageName]?.let { a ->
                                             onLaunchApp(a.packageName, a.activityName)
                                         }
                                     }
@@ -335,20 +426,25 @@ fun DesktopPageGrid(
                         }
 
                         if (!triggeredLongPress) {
-                            // User started swiping horizontally/vertically — do NOT consume so pager/drawer handles it
+                            // User swiped immediately — let HorizontalPager / vertical drawer handle smoothly
                             return@awaitEachGesture
                         }
 
-                        // Phase 2: Long-Press Drag Activated!
+                        // === Long-Press Drag Activated ===
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         draggingItemId = item.id
                         dragDelta = Offset.Zero
+                        magneticPullOffset = Offset.Zero
+                        isBetweenSlots = false
                         hoveredCell = item.col to item.row
                         topDropAction = TopDropAction.NONE
                         onDraggingChanged(true)
 
                         var maxDragDist = 0f
-                        val minRow = protectedTopRows.coerceIn(0, (grid.rows - item.spanY).coerceAtLeast(0))
+                        var lastSnappedCell: Pair<Int, Int>? = item.col to item.row
+                        val minRow = latestProtectedRows.coerceIn(0, (grid.rows - item.spanY).coerceAtLeast(0))
+                        val maxRow = (grid.rows - item.spanY).coerceAtLeast(minRow)
+                        val maxCol = (grid.columns - item.spanX).coerceAtLeast(0)
 
                         try {
                             while (true) {
@@ -365,22 +461,45 @@ fun DesktopPageGrid(
                                 val centerX = baseOffsetX + cellWidthPx * item.spanX * 0.5f + delta.x
                                 val centerY = baseOffsetY + cellHeightPx * item.spanY * 0.5f + delta.y
 
-                                // Detect top action drop zone if user drags to top edge (when moved noticeably)
-                                if (item !is WidgetGridItem && maxDragDist > slop * 2f && centerY < topDropZoneHeightPx) {
+                                // Top drop action zone check
+                                if (item !is WidgetGridItem && maxDragDist > slop * 2.2f && centerY < topDropZoneHeightPx) {
                                     topDropAction = when {
                                         pageIndex > 0 && centerX < totalWidthPx * 0.33f -> TopDropAction.PREV_PAGE
                                         centerX > totalWidthPx * 0.67f -> TopDropAction.NEXT_PAGE
                                         else -> TopDropAction.REMOVE
                                     }
                                     hoveredCell = null
+                                    isBetweenSlots = false
+                                    magneticPullOffset = Offset.Zero
                                 } else {
                                     topDropAction = TopDropAction.NONE
-                                    val newCol = ((baseOffsetX + delta.x) / cellWidthPx).roundToInt()
-                                        .coerceIn(0, (grid.columns - item.spanX).coerceAtLeast(0))
-                                    val maxR = (grid.rows - item.spanY).coerceAtLeast(minRow)
-                                    val newRow = ((baseOffsetY + delta.y) / cellHeightPx).roundToInt()
-                                        .coerceIn(minRow, maxR)
-                                    hoveredCell = newCol to newRow
+                                    val rawColF = (baseOffsetX + delta.x) / cellWidthPx
+                                    val rawRowF = (baseOffsetY + delta.y) / cellHeightPx
+                                    val snapCol = rawColF.roundToInt().coerceIn(0, maxCol)
+                                    val snapRow = rawRowF.roundToInt().coerceIn(minRow, maxRow)
+
+                                    val errCol = rawColF - snapCol
+                                    val errRow = rawRowF - snapRow
+                                    val distFromCenter = hypot(errCol, errRow)
+
+                                    val between = distFromCenter >= 0.27f && maxDragDist > slop * 1.5f
+                                    isBetweenSlots = between
+                                    hoveredCell = snapCol to snapRow
+
+                                    if (!between) {
+                                        // Magnetic sticky pull toward valid slot center!
+                                        magneticPullOffset = Offset(
+                                            x = -errCol * cellWidthPx * 0.32f,
+                                            y = -errRow * cellHeightPx * 0.32f
+                                        )
+                                        if (lastSnappedCell != (snapCol to snapRow)) {
+                                            lastSnappedCell = snapCol to snapRow
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    } else {
+                                        // Floating between slots -> slight elastic stretch back
+                                        magneticPullOffset = Offset.Zero
+                                    }
                                 }
                             }
                         } finally {
@@ -388,12 +507,14 @@ fun DesktopPageGrid(
                             val finalCell = hoveredCell
                             draggingItemId = null
                             dragDelta = Offset.Zero
+                            magneticPullOffset = Offset.Zero
+                            isBetweenSlots = false
                             hoveredCell = null
                             topDropAction = TopDropAction.NONE
                             onDraggingChanged(false)
 
-                            if (maxDragDist < slop * 1.6f && !isEditMode) {
-                                // Long-pressed cleanly without dragging -> open Quick Context Menu!
+                            if (maxDragDist < slop * 1.6f && !latestIsEditMode) {
+                                // Long-press without dragging -> open Quick Context Menu!
                                 if (item is AppGridItem) {
                                     menuShortcuts = appRepository.getAppShortcuts(item.packageName)
                                 }
@@ -405,13 +526,12 @@ fun DesktopPageGrid(
                                     TopDropAction.REMOVE -> onRemoveItem(item.id)
                                     TopDropAction.NONE -> {
                                         if (finalCell != null && (finalCell.first != item.col || finalCell.second != item.row)) {
-                                            // Compute smart default folder name if merging two apps
                                             val suggestedName = computeSmartMergeFolderName(
                                                 moving = item,
-                                                page = page,
+                                                page = latestPage,
                                                 targetCol = finalCell.first,
                                                 targetRow = finalCell.second,
-                                                appsByPackage = appsByPackage
+                                                appsByPackage = latestAppsByPkg
                                             )
                                             onMoveOrMergeItem(item.id, finalCell.first, finalCell.second, suggestedName)
                                         }
@@ -423,24 +543,28 @@ fun DesktopPageGrid(
                 }
             } else Modifier
 
-            // Stationary hit-test container at (baseOffsetX, baseOffsetY) so pointer coordinates never jump!
+            // Stationary hit-test box so local drag coordinates stay rock-solid!
             Box(
                 modifier = Modifier
-                    .zIndex(if (isDragging) 20f else 1f)
+                    .zIndex(if (isDragging) 25f else 1f)
                     .offset { IntOffset(baseOffsetX.roundToInt(), baseOffsetY.roundToInt()) }
                     .size(itemWidthDp, itemHeightDp)
                     .then(unifiedGestureMod),
                 contentAlignment = Alignment.Center
             ) {
-                // Visual layer transforms purely on GPU (translation + lift scale)
+                // Visual GPU transform layer: follows finger 1:1 + sticky magnetic pull + spins smoothly when between two slots!
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             if (isDragging) {
-                                translationX = dragDelta.x
-                                translationY = dragDelta.y
-                                alpha = 0.94f
+                                translationX = dragDelta.x + pullX
+                                translationY = dragDelta.y + pullY
+                                alpha = 0.95f
+                                // Spin continuously when floating between two slots; straighten immediately to 0° when magnetically locked onto a slot!
+                                rotationZ = if (isBetweenSlots) {
+                                    dragAnimAngleState?.value ?: 0f
+                                } else 0f
                             }
                             scaleX = liftScale
                             scaleY = liftScale

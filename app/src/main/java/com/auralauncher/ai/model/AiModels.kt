@@ -44,9 +44,35 @@ data class RemoteModelInfo(
     val isThinkingCapable: Boolean = false
 )
 
+@Serializable
+enum class AssistantMode(val displayName: String, val subtitle: String) {
+    AURA_BUILTIN(
+        displayName = "灵枢内置 AI (DeepSeek/API)",
+        subtitle = "支持直接整理桌面、读未读通知、25 项系统指令与思考深度调节"
+    ),
+    SYSTEM_ASSISTANT(
+        displayName = "系统默认数字助理",
+        subtitle = "联动你手机系统设定的 Gemini / 千问 / Muse / 豆包 / 厂商语音助手"
+    ),
+    EXTERNAL_APP(
+        displayName = "指定第三方 AI 助手 App",
+        subtitle = "点桌面语音球与 AI 胶囊时直接拉起你选中的第三方 AI 助手"
+    )
+}
+
+@Immutable
+data class ExternalAssistantApp(
+    val packageName: String,
+    val label: String,
+    val isVoiceService: Boolean
+)
+
 @Immutable
 @Serializable
 data class AiConfig(
+    val assistantMode: AssistantMode = AssistantMode.AURA_BUILTIN,
+    val externalAssistantPackage: String = "",
+    val externalAssistantLabel: String = "",
     val apiKey: String = "",
     val baseUrl: String = "https://api.deepseek.com",
     val model: String = "deepseek-chat",
@@ -58,6 +84,7 @@ data class AiConfig(
     val temperature: Float = 0.4f
 ) {
     val isConfigured: Boolean get() = apiKey.isNotBlank() && baseUrl.isNotBlank()
+    val usesExternalAssistant: Boolean get() = assistantMode != AssistantMode.AURA_BUILTIN
 }
 
 enum class ChatRole {

@@ -8,6 +8,7 @@ import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AppInfo
+import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.FolderGridItem
 import com.auralauncher.ai.model.OrganizePreviewState
 import com.auralauncher.ai.model.SwipeAction
@@ -146,11 +147,26 @@ class LauncherViewModel : ViewModel() {
         _showSpotlight.value = open
     }
 
-    fun openAiOverlay(autoListen: Boolean = false) {
-        _aiAutoListen.value = autoListen
-        _showAiOverlay.value = true
-        if (autoListen && !voiceController.hasRecordPermission()) {
-            _events.tryEmit(LauncherUiEvent.RequestAudioPermissionAndListen(openOverlay = true))
+    fun openAiOverlay(autoListen: Boolean = false, hostActivity: Context? = null) {
+        val cfg = aiConfig.value
+        when (cfg.assistantMode) {
+            AssistantMode.SYSTEM_ASSISTANT -> {
+                val (ok, msg) = systemActions.launchSystemDefaultAssistant(hostActivity)
+                if (!ok) _events.tryEmit(LauncherUiEvent.ShowToast(msg))
+                return
+            }
+            AssistantMode.EXTERNAL_APP -> {
+                val (ok, msg) = systemActions.launchExternalAssistantApp(cfg.externalAssistantPackage, hostActivity)
+                if (!ok) _events.tryEmit(LauncherUiEvent.ShowToast(msg))
+                return
+            }
+            AssistantMode.AURA_BUILTIN -> {
+                _aiAutoListen.value = autoListen
+                _showAiOverlay.value = true
+                if (autoListen && !voiceController.hasRecordPermission()) {
+                    _events.tryEmit(LauncherUiEvent.RequestAudioPermissionAndListen(openOverlay = true))
+                }
+            }
         }
     }
 
@@ -214,12 +230,12 @@ class LauncherViewModel : ViewModel() {
         }
     }
 
-    fun executeGesture(action: SwipeAction) {
+    fun executeGesture(action: SwipeAction, hostActivity: Context? = null) {
         when (action) {
             SwipeAction.NONE -> Unit
             SwipeAction.APP_DRAWER -> openAppDrawer(true)
             SwipeAction.SEARCH -> openSpotlight(true)
-            SwipeAction.AI_VOICE -> openAiOverlay(autoListen = true)
+            SwipeAction.AI_VOICE -> openAiOverlay(autoListen = true, hostActivity = hostActivity)
             SwipeAction.FLASHLIGHT -> {
                 val (_, msg) = systemActions.toggleFlashlight()
                 _events.tryEmit(LauncherUiEvent.ShowToast(msg))

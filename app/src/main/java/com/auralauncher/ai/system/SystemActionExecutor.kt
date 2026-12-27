@@ -19,6 +19,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -29,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.auralauncher.ai.data.AppRepository
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.data.SettingsRepository
+import com.auralauncher.ai.model.ExternalAssistantApp
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -43,6 +45,7 @@ data class ContactMatch(
 data class SystemStatusSnapshot(
     val isDefaultLauncher: Boolean,
     val isDefaultAssistant: Boolean,
+    val isBatteryUnrestricted: Boolean,
     val isNotificationAccessEnabled: Boolean,
     val hasUsageStatsAccess: Boolean,
     val hasWriteSettings: Boolean,
@@ -70,11 +73,178 @@ class SystemActionExecutor(
     @Volatile
     var latestAssistStructureText: String = ""
 
-    fun getPermissionStatus(): SystemStatusSnapshot {
-        val pm = context.packageManager
+    fun isDefaultLauncherFast(): Boolean {
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val defaultHomePkg = pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        val isHome = defaultHomePkg == context.packageName
+        val defaultHomePkg = runCatching {
+            context.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        }.getOrNull()
+        return defaultHomePkg == context.packageName
+    }
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openBatteryOptimizationSettings() {
+        launchSystemSettings(
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+        )
+    }
+
+    /**
+     * Scans installed digital assistants & popular AI assistant apps (Gemini, Qwen 千问, Muse,
+     * Doubao 豆包, Kimi, Yuanbao, XiaoAi, Xiaoyi, Breeno, ChatGPT, Claude, DeepSeek, etc.).
+     */
+    fun getInstalledExternalAssistants(): List<ExternalAssistantApp> {
+        val pm = context.packageManager
+        val found = LinkedHashMap<String, ExternalAssistantApp>()
+
+        // 1. Discover official Android VoiceInteractionServices & ACTION_ASSIST handlers
+        val voiceIntents = listOf(
+            Intent("android.service.voice.VoiceInteractionService"),
+            Intent(Intent.ACTION_ASSIST),
+            Intent(Intent.ACTION_VOICE_COMMAND)
+        )
+        for ((idx, intent) in voiceIntents.withIndex()) {
+            if (idx == 0) {
+                val svcs = runCatching { pm.queryIntentServices(intent, PackageManager.GET_META_DATA) }.getOrDefault(emptyList())
+                for (ri in svcs) {
+                    val pkg = ri.serviceInfo?.packageName ?: continue
+                    if (pkg == context.packageName || pkg in found) continue
+                    val label = runCatching {
+                        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                    }.getOrDefault(pkg)
+                    found[pkg] = ExternalAssistantApp(pkg, label, isVoiceService = true)
+                }
+            } else {
+                val acts = runCatching { pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY) }.getOrDefault(emptyList())
+                for (ri in acts) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    if (pkg == context.packageName || pkg in found) continue
+                    val label = runCatching {
+                        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                    }.getOrDefault(pkg)
+                    found[pkg] = ExternalAssistantApp(pkg, label, isVoiceService = true)
+                }
+            }
+        }
+
+        // 2. Also match popular installed AI assistant apps (Gemini, Qwen, Muse, Doubao, Kimi, etc.)
+        val aiKeywords = listOf(
+            "gemini", "googlequicksearchbox", "bard", "muse", "qwen", "tongyi", "qianwen",
+            "doubao", "moonshot", "kimi", "deepseek", "openai", "chatgpt", "claude",
+            "yuanbao", "hunyuan", "yiyan", "ernie", "voiceassistant", "xiaoai", "vassistant",
+            "breeno", "jovi", "bixby", "perplexity", "copilot",
+            "千问", "通义", "豆包", "元宝", "小爱", "小艺", "小布", "蓝心", "文心", "智谱", "清言", "助手"
+        )
+        for (app in appRepository.apps.value) {
+            if (app.packageName in found || app.packageName == context.packageName) continue
+            val p = app.packageName.lowercase()
+            val l = app.label.lowercase()
+            if (aiKeywords.any { p.contains(it) || l.contains(it) }) {
+                found[app.packageName] = ExternalAssistantApp(app.packageName, app.label, isVoiceService = false)
+            }
+        }
+
+        return found.values.sortedWith(
+            compareByDescending<ExternalAssistantApp> { it.isVoiceService }
+                .thenBy { it.label.lowercase() }
+        )
+    }
+
+    fun getCurrentSystemAssistantLabel(): String {
+        val raw = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
+        }.getOrDefault("")
+        if (raw.isBlank()) return "未设置"
+        val pkg = raw.substringBefore("/")
+        if (pkg == context.packageName) return "灵枢 AI 语音助手"
+        return runCatching {
+            val ai = context.packageManager.getApplicationInfo(pkg, 0)
+            context.packageManager.getApplicationLabel(ai).toString()
+        }.getOrDefault(pkg)
+    }
+
+    /**
+     * Launches the phone's current system digital assistant (Gemini / Qwen / Muse / OEM voice)
+     * cleanly via standard Android Assist / Voice Command intents without bouncing back into Aura!
+     */
+    fun launchSystemDefaultAssistant(hostActivity: Context? = null): Pair<Boolean, String> {
+        val starter = hostActivity ?: context
+        val sysServiceRaw = runCatching {
+            Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
+        }.getOrDefault("")
+        val sysPkg = sysServiceRaw.substringBefore("/").takeIf { it.isNotBlank() && it != context.packageName }
+
+        // 1. If a non-Aura system digital assistant is configured, target its ACTION_ASSIST / VOICE_COMMAND directly
+        if (sysPkg != null) {
+            val targetedIntents = listOf(
+                Intent(Intent.ACTION_VOICE_COMMAND).setPackage(sysPkg),
+                Intent(Intent.ACTION_ASSIST).setPackage(sysPkg),
+                context.packageManager.getLaunchIntentForPackage(sysPkg)
+            ).filterNotNull()
+            for (intent in targetedIntents) {
+                val ok = runCatching {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    starter.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) return true to "已唤起系统默认助理"
+            }
+        }
+
+        // 2. Fallback: find any non-Aura ACTION_VOICE_COMMAND or ACTION_ASSIST handler
+        val pm = context.packageManager
+        for (action in listOf(Intent.ACTION_VOICE_COMMAND, Intent.ACTION_ASSIST)) {
+            val resolved = runCatching {
+                pm.queryIntentActivities(Intent(action), PackageManager.MATCH_DEFAULT_ONLY)
+            }.getOrDefault(emptyList())
+                .firstOrNull { it.activityInfo?.packageName != context.packageName }
+            if (resolved != null) {
+                val ok = runCatching {
+                    val intent = Intent(action).apply {
+                        setClassName(resolved.activityInfo.packageName, resolved.activityInfo.name)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    starter.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) return true to "已唤起系统语音助手"
+            }
+        }
+
+        return false to "当前系统默认数字助理仍是灵枢或未设置第三方助理，请先在「系统设置 → 默认数字助理」中选择 Gemini / 千问 / Muse"
+    }
+
+    fun launchExternalAssistantApp(packageName: String, hostActivity: Context? = null): Pair<Boolean, String> {
+        if (packageName.isBlank()) return launchSystemDefaultAssistant(hostActivity)
+        val starter = hostActivity ?: context
+        // Prefer ACTION_VOICE_COMMAND / ACTION_ASSIST inside that package (opens voice overlay directly for Gemini/Google/etc.)
+        val directIntents = listOf(
+            Intent(Intent.ACTION_VOICE_COMMAND).setPackage(packageName),
+            Intent(Intent.ACTION_ASSIST).setPackage(packageName)
+        )
+        for (intent in directIntents) {
+            val resolved = runCatching {
+                context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }.getOrNull()
+            if (resolved != null) {
+                val ok = runCatching {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    starter.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+                if (ok) return true to "已唤起外部 AI 助手"
+            }
+        }
+        val launched = appRepository.launchApp(packageName, "", starter)
+        return launched to if (launched) "已打开外部 AI 助手" else "未能启动所选 AI 助手，请检查是否已安装"
+    }
+
+    fun getPermissionStatus(): SystemStatusSnapshot {
+        val isHome = isDefaultLauncherFast()
 
         val assistantSetting = runCatching {
             Settings.Secure.getString(context.contentResolver, "voice_interaction_service").orEmpty()
@@ -98,6 +268,7 @@ class SystemActionExecutor(
         return SystemStatusSnapshot(
             isDefaultLauncher = isHome,
             isDefaultAssistant = isAssistant,
+            isBatteryUnrestricted = isIgnoringBatteryOptimizations(),
             isNotificationAccessEnabled = isNotifEnabled,
             hasUsageStatsAccess = usageMode == AppOpsManager.MODE_ALLOWED,
             hasWriteSettings = Settings.System.canWrite(context),

@@ -33,12 +33,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.model.FolderGridItem
+import com.auralauncher.ai.model.WidgetGridItem
 import com.auralauncher.ai.ui.ai.AiAssistantOverlay
 import com.auralauncher.ai.ui.ai.AiOrganizerSheet
 import com.auralauncher.ai.ui.settings.SettingsActivity
 import com.auralauncher.ai.ui.theme.AuraTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LauncherActivity : FragmentActivity() {
 
@@ -175,8 +180,11 @@ class LauncherActivity : FragmentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    val isDefaultLauncher = remember(resumeTick) {
-                        viewModel.systemActions.getPermissionStatus().isDefaultLauncher
+                    var isDefaultLauncher by remember { mutableStateOf(true) }
+                    LaunchedEffect(resumeTick) {
+                        isDefaultLauncher = withContext(Dispatchers.IO) {
+                            viewModel.systemActions.isDefaultLauncherFast()
+                        }
                     }
                     // Main Multi-page Home Screen
                     HomeScreen(
@@ -310,7 +318,16 @@ class LauncherActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
-        AuraApplication.instance.widgetHostManager.startListening()
+        // Only start AppWidgetHost listening asynchronously if widgets actually exist,
+        // eliminating synchronous Binder IPC delay when returning to desktop!
+        val hasWidgets = AuraApplication.instance.desktopRepository.layout.value.pages.any { p ->
+            p.items.any { it is WidgetGridItem }
+        }
+        if (hasWidgets) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                AuraApplication.instance.widgetHostManager.startListening()
+            }
+        }
     }
 
     override fun onResume() {
@@ -320,7 +337,14 @@ class LauncherActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
-        AuraApplication.instance.widgetHostManager.stopListening()
+        val hasWidgets = AuraApplication.instance.desktopRepository.layout.value.pages.any { p ->
+            p.items.any { it is WidgetGridItem }
+        }
+        if (hasWidgets) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                AuraApplication.instance.widgetHostManager.stopListening()
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

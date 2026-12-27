@@ -10,13 +10,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -70,13 +72,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.BuildConfig
+import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.IconFrameStyle
 import com.auralauncher.ai.model.IconShape
 import com.auralauncher.ai.model.PageTransitionStyle
@@ -126,9 +132,9 @@ fun SettingsScreenRoot(
 
     val title = when (activeSection) {
         0 -> "系统接管与权限中心"
-        1 -> "DeepSeek AI 引擎"
+        1 -> "AI 助手与引擎切换"
         2 -> "炫酷外框、特效与壁纸"
-        3 -> "手势、隐私与远程更新"
+        3 -> "手势、隐私与版本更新"
         else -> "灵枢桌面控制中心"
     }
 
@@ -210,33 +216,40 @@ private fun FourGridSettingsHub(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 2x2 Four-Grid Matrix Row 1
+        // 2x2 Four-Grid Matrix Row 1 (IntrinsicSize.Max guarantees equal height & zero bottom badge clipping!)
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 HubGridTile(
                     icon = Icons.Rounded.PhoneAndroid,
                     title = "系统接管",
-                    subtitle = "默认桌面、默认语音、角标与防打开弹窗",
-                    badge = if (status.isDefaultLauncher && status.isDefaultAssistant) "已全面接管" else "待开启",
-                    badgePositive = status.isDefaultLauncher && status.isDefaultAssistant,
+                    subtitle = "默认桌面、秒回防杀后台、默认语音与角标",
+                    badge = if (status.isDefaultLauncher) "默认桌面已接管" else "待开启",
+                    badgePositive = status.isDefaultLauncher,
                     gradient = listOf(Color(0xFF0E2B3E), Color(0xFF101C36)),
                     accent = AuraMint,
                     onClick = { onSelectSection(0) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
+                val aiBadgeText = when (aiConfig.assistantMode) {
+                    AssistantMode.AURA_BUILTIN -> if (aiConfig.isConfigured) aiConfig.model else "未配置 Key"
+                    AssistantMode.SYSTEM_ASSISTANT -> "联动系统助理"
+                    AssistantMode.EXTERNAL_APP -> aiConfig.externalAssistantLabel.ifBlank { "第三方助手" }
+                }
                 HubGridTile(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "DeepSeek AI",
-                    subtitle = "API Key 加密配置、模型、测试与语音播报",
-                    badge = if (aiConfig.isConfigured) aiConfig.model else "未配置 Key",
-                    badgePositive = aiConfig.isConfigured,
+                    title = "AI 助手中心",
+                    subtitle = "DeepSeek / 切换 Gemini·千问·Muse 助理",
+                    badge = aiBadgeText,
+                    badgePositive = aiConfig.isConfigured || aiConfig.usesExternalAssistant,
                     gradient = listOf(Color(0xFF1A1E47), Color(0xFF121833)),
                     accent = AuraBlue,
                     onClick = { onSelectSection(1) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
         }
@@ -244,7 +257,9 @@ private fun FourGridSettingsHub(
         // 2x2 Four-Grid Matrix Row 2
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 HubGridTile(
@@ -256,21 +271,21 @@ private fun FourGridSettingsHub(
                     gradient = listOf(Color(0xFF33163B), Color(0xFF171834)),
                     accent = Color(0xFFFF7EB6),
                     onClick = { onSelectSection(2) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 HubGridTile(
                     icon = Icons.Rounded.SystemUpdate,
                     title = "手势与更新",
                     subtitle = "手势、隐私锁、桌面快照备份与版本更新",
                     badge = when (val st = updateState) {
-                        is UpdateUiState.Available -> "发现新版 ${st.release.tagName}"
+                        is UpdateUiState.Available -> "新版 ${st.release.tagName}"
                         else -> "v${BuildConfig.VERSION_NAME}"
                     },
                     badgePositive = updateState !is UpdateUiState.Available,
                     gradient = listOf(Color(0xFF2B2212), Color(0xFF151B30)),
                     accent = AuraAmber,
                     onClick = { onSelectSection(3) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
         }
@@ -332,53 +347,61 @@ private fun HubGridTile(
 ) {
     Column(
         modifier = modifier
-            .aspectRatio(0.92f)
+            .heightIn(min = 186.dp)
             .clip(RoundedCornerShape(24.dp))
             .background(Brush.linearGradient(gradient))
             .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(24.dp))
             .clickable(onClick = onClick)
-            .padding(16.dp),
+            .padding(15.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(accent.copy(alpha = 0.2f)),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accent.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
-            }
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(23.dp))
         }
 
+        Spacer(Modifier.height(10.dp))
+
         Column {
-            Text(title, color = Color.White, fontSize = 16.5.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.height(4.dp))
             Text(
-                subtitle,
-                color = Color.White.copy(alpha = 0.68f),
+                text = subtitle,
+                color = Color.White.copy(alpha = 0.7f),
                 fontSize = 11.5.sp,
-                lineHeight = 15.5.sp,
-                maxLines = 2
+                lineHeight = 16.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(10.dp))
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (badgePositive) accent.copy(alpha = 0.18f) else AuraAmber.copy(alpha = 0.22f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(if (badgePositive) accent.copy(alpha = 0.20f) else AuraAmber.copy(alpha = 0.24f))
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
-                    badge,
+                    text = badge,
                     color = if (badgePositive) accent else AuraAmber,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }
@@ -425,8 +448,18 @@ private fun SystemTakeoverScreen(
 
         item {
             TakeoverStatusCard(
-                title = "2. 消除“想要打开xxx”弹窗（国产 ROM 补充）",
-                desc = "我们已修复启动方式改用前景 Activity 标准 Launcher3 Intent。如小米澎湃 OS / OPPO / vivo 仍有极少数拦截提示，点击下方进入本应用详情 → 权限管理 → 开启「允许关联启动 / 后台弹出界面」即可彻底告别弹窗。",
+                title = "2. 电池无限制与防杀后台（解决退回桌面慢）",
+                desc = "将灵枢桌面设为「无限制/允许自启动」，可防止进入其他 App 后系统冻结灵枢进程，大幅加快退出软件返回桌面的速度。",
+                active = status.isBatteryUnrestricted,
+                actionLabel = if (status.isBatteryUnrestricted) "已关闭省电限制" else "去设置无限制",
+                onAction = { app.systemActions.openBatteryOptimizationSettings() }
+            )
+        }
+
+        item {
+            TakeoverStatusCard(
+                title = "3. 消除“想要打开xxx”弹窗（国产 ROM 补充）",
+                desc = "如小米澎湃 OS / OPPO / vivo 仍有极少数拦截提示，点击进入本应用详情 → 权限管理 → 开启「允许关联启动 / 后台弹出界面」即可彻底告别弹窗。",
                 active = status.isDefaultLauncher,
                 actionLabel = "打开灵枢应用权限详情",
                 onAction = { app.systemActions.openSelfAppDetails() }
@@ -435,10 +468,10 @@ private fun SystemTakeoverScreen(
 
         item {
             TakeoverStatusCard(
-                title = "3. 接管系统默认语音助手",
-                desc = "在「默认数字助理应用」中选择“灵枢 AI 语音助手”，即可长按电源键或屏幕底角斜滑全局唤起 DeepSeek AI。",
+                title = "4. 默认数字助理设置（灵枢 / Gemini / 千问 / Muse）",
+                desc = "你可以选择灵枢接管系统助理，也可以保持 Gemini / 千问 / Muse 为系统默认助理并在「AI 助手中心」切换联动。",
                 active = status.isDefaultAssistant,
-                actionLabel = if (status.isDefaultAssistant) "已接管语音助手" else "去系统设置选择",
+                actionLabel = "打开默认数字助理设置",
                 onAction = { app.systemActions.openDefaultAssistantSettings() }
             )
         }
@@ -504,17 +537,120 @@ private fun DeepSeekAiConfigScreen(
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
 
+    val installedAssistants = remember { app.systemActions.getInstalledExternalAssistants() }
+    val currentSysAssistLabel = remember { app.systemActions.getCurrentSystemAssistantLabel() }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        // 0. Assistant Mode Switcher (Built-in DeepSeek vs System Digital Assistant Gemini/Qwen/Muse vs External AI App!)
+        item {
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraMint)
+                    Spacer(Modifier.width(8.dp))
+                    Text("助手引擎切换（支持联动 Gemini / 千问 / Muse）", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "当前系统默认数字助理：$currentSysAssistLabel。切换为系统助理或第三方 AI 后，点桌面语音球/AI 胶囊可直接唤起它们（注：桌面图标智能整理仍由灵枢本地/API 引擎安全完成）。",
+                    color = Color.White.copy(alpha = 0.68f),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistantMode.entries.forEach { mode ->
+                        val selected = config.assistantMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) Color(0xFF192F54) else Color(0xFF0E1526))
+                                .border(
+                                    width = if (selected) 1.4.dp else 0.7.dp,
+                                    color = if (selected) AuraCyan else Color.White.copy(alpha = 0.1f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    app.settingsRepository.updateAiConfig { it.copy(assistantMode = mode) }
+                                    onShowToast("已切换至：${mode.displayName}")
+                                }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(mode.displayName, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(2.dp))
+                                Text(mode.subtitle, color = Color.White.copy(alpha = 0.65f), fontSize = 11.5.sp, lineHeight = 16.sp)
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = AuraCyan, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (config.assistantMode == AssistantMode.SYSTEM_ASSISTANT) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { app.systemActions.openDefaultAssistantSettings() },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("选系统助理", color = AuraCyan, fontSize = 12.5.sp) }
+                        Button(
+                            onClick = {
+                                val (_, msg) = app.systemActions.launchSystemDefaultAssistant()
+                                onShowToast(msg)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("立即测试唤起", fontSize = 12.5.sp) }
+                    }
+                }
+
+                if (config.assistantMode == AssistantMode.EXTERNAL_APP) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "已扫描到手机里的 AI 助手 (${installedAssistants.size})：",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    if (installedAssistants.isEmpty()) {
+                        Text("未检测到常见第三方 AI 助手，请先安装 Gemini / 千问 / Muse / 豆包等。", color = AuraAmber, fontSize = 12.sp)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            installedAssistants.forEach { ext ->
+                                QuickChip(
+                                    label = ext.label + if (ext.isVoiceService) " · 语音" else "",
+                                    selected = config.externalAssistantPackage == ext.packageName
+                                ) {
+                                    app.settingsRepository.updateAiConfig {
+                                        it.copy(
+                                            assistantMode = AssistantMode.EXTERNAL_APP,
+                                            externalAssistantPackage = ext.packageName,
+                                            externalAssistantLabel = ext.label
+                                        )
+                                    }
+                                    onShowToast("已绑定外部助手：${ext.label}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SettingsCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AuraCyan)
                     Spacer(Modifier.width(8.dp))
-                    Text("DeepSeek / OpenAI 兼容接口", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text("内置 AI API 配置（DeepSeek / 千问 / Gemini 兼容）", color = Color.White, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -549,9 +685,10 @@ private fun DeepSeekAiConfigScreen(
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     QuickChip("DeepSeek 官方") { baseUrl = "https://api.deepseek.com" }
+                    QuickChip("通义千问") { baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1" }
+                    QuickChip("Gemini") { baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/" }
                     QuickChip("硅基流动") { baseUrl = "https://api.siliconflow.cn/v1" }
                     QuickChip("OpenRouter") { baseUrl = "https://openrouter.ai/api/v1" }
-                    QuickChip("OpenAI") { baseUrl = "https://api.openai.com/v1" }
                 }
 
                 Spacer(Modifier.height(10.dp))

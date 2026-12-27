@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.auralauncher.ai.ai.DeepSeekClient
 import com.auralauncher.ai.data.DesktopRepository
+import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.model.WallpaperPreset
 import com.auralauncher.ai.system.HomeQuickMetrics
@@ -214,7 +215,7 @@ fun HomeScreen(
                     .pointerInput(settings.doubleTapAction, isEditMode) {
                         detectTapGestures(
                             onDoubleTap = {
-                                if (!isEditMode) viewModel.executeGesture(settings.doubleTapAction)
+                                if (!isEditMode) viewModel.executeGesture(settings.doubleTapAction, context)
                             },
                             onLongPress = {
                                 viewModel.toggleEditMode(!isEditMode)
@@ -232,10 +233,10 @@ fun HomeScreen(
                                 accumulatedVerticalDrag += dragAmount
                                 if (accumulatedVerticalDrag < -95f) {
                                     verticalGestureHandled = true
-                                    viewModel.executeGesture(settings.swipeUpAction)
+                                    viewModel.executeGesture(settings.swipeUpAction, context)
                                 } else if (accumulatedVerticalDrag > 115f) {
                                     verticalGestureHandled = true
-                                    viewModel.executeGesture(settings.swipeDownAction)
+                                    viewModel.executeGesture(settings.swipeDownAction, context)
                                 }
                             }
                         )
@@ -290,7 +291,7 @@ fun HomeScreen(
                                 PageOneSmartHub(
                                     viewModel = viewModel,
                                     isDefaultLauncher = isDefaultLauncher,
-                                    isDeepSeekConfigured = aiConfig.isConfigured,
+                                    isDeepSeekConfigured = aiConfig.isConfigured || aiConfig.usesExternalAssistant,
                                     unreadCount = badgeCounts.values.sum(),
                                     latestMemoTitle = memos.firstOrNull()?.title,
                                     updateState = updateState,
@@ -380,11 +381,17 @@ fun HomeScreen(
 
                 // Floating AI Voice & Search Capsule
                 if (settings.showAiCapsule) {
+                    val capsulePlaceholder = when (aiConfig.assistantMode) {
+                        AssistantMode.AURA_BUILTIN -> "问灵枢 AI 或上滑搜索应用..."
+                        AssistantMode.SYSTEM_ASSISTANT -> "唤起系统默认 AI 助手..."
+                        AssistantMode.EXTERNAL_APP -> "唤起 ${aiConfig.externalAssistantLabel.ifBlank { "外部 AI 助手" }}..."
+                    }
                     AiBottomCapsule(
+                        placeholderText = capsulePlaceholder,
                         onSearchClick = { viewModel.openAppDrawer(true) },
-                        onAiChatClick = { viewModel.openAiOverlay(autoListen = false) },
+                        onAiChatClick = { viewModel.openAiOverlay(autoListen = false, hostActivity = context) },
                         onAiOrganizeClick = { viewModel.openOrganizerSheet(true) },
-                        onAiVoiceClick = { viewModel.openAiOverlay(autoListen = true) },
+                        onAiVoiceClick = { viewModel.openAiOverlay(autoListen = true, hostActivity = context) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 18.dp, vertical = 6.dp)
@@ -916,6 +923,7 @@ private fun QuickDeepSeekKeyDialog(
 
 @Composable
 private fun AiBottomCapsule(
+    placeholderText: String,
     onSearchClick: () -> Unit,
     onAiChatClick: () -> Unit,
     onAiOrganizeClick: () -> Unit,
@@ -949,7 +957,7 @@ private fun AiBottomCapsule(
                     .padding(horizontal = 6.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "问灵枢 AI 或上滑搜索应用...",
+                    text = placeholderText,
                     color = Color.White.copy(alpha = 0.74f),
                     fontSize = 13.5.sp,
                     maxLines = 1
