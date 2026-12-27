@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="external_ai_bridge"
+        android:enabled="true"
+        android:icon="@drawable/ic_ai_spark"
+        android:shortcutShortLabel="@string/shortcut_external_ai_short"
+        android:shortcutLongLabel="@string/shortcut_external_ai_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lingshu://schema"
+            android:targetClass="com.auralauncher.ai.system.ExternalControlActivity"
+            android:targetPackage="com.auralauncher.ai" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="export_apps_for_ai"
+        android:enabled="true"
+        android:icon="@drawable/ic_ai_spark"
+        android:shortcutShortLabel="@string/shortcut_apps_short"
+        android:shortcutLongLabel="@string/shortcut_apps_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lingshu://apps"
+            android:targetClass="com.auralauncher.ai.system.ExternalControlActivity"
+            android:targetPackage="com.auralauncher.ai" />
+    </shortcut>
+</shortcuts>

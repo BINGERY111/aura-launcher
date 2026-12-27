@@ -186,5 +186,6 @@ data class LauncherSettings(
     val privacyPinHash: String? = null,
     val useBiometricForPrivacy: Boolean = true,
     val confirmSensitiveAiActions: Boolean = true,
+    val autoApplyExternalLayout: Boolean = false,
     val updateConfig: GitHubUpdateConfig = GitHubUpdateConfig()
 )

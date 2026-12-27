@@ -98,7 +98,26 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity-alias>
+
+        <!-- External AI Deep Link Control Bridge (lingshu://layout, organize, action, apps, schema) -->
+        <activity
+            android:name=".system.ExternalControlActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.auralauncher.ai.external"
+            android:theme="@style/Theme.AuraLauncher.Overlay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="lingshu" />
+            </intent-filter>
+        </activity>
 
         <!-- System Assist / Voice Command Fallback Activity -->
         <activity

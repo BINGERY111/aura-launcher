@@ -94,6 +94,7 @@ import com.auralauncher.ai.model.RemoteModelInfo
 import com.auralauncher.ai.model.SwipeAction
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.model.WallpaperPreset
+import com.auralauncher.ai.system.ExternalAiBridge
 import com.auralauncher.ai.system.UpdateUiState
 import com.auralauncher.ai.ui.ai.DeepSeekModelAndThinkingSection
 import com.auralauncher.ai.ui.launcher.FramedIconSurface
@@ -124,6 +125,8 @@ fun SettingsScreenRoot(
     onRequestDefaultHome: () -> Unit,
     onRequestRuntimePermissions: () -> Unit,
     onPickGalleryWallpaper: () -> Unit,
+    onImportLayoutFile: () -> Unit = {},
+    onExportLayoutFile: () -> Unit = {},
     onCopyToClipboard: (String, String) -> Unit,
     onReadClipboard: () -> String,
     onShowToast: (String) -> Unit
@@ -186,7 +189,14 @@ fun SettingsScreenRoot(
                 onRequestDefaultHome = onRequestDefaultHome,
                 onRequestRuntimePermissions = onRequestRuntimePermissions
             )
-            1 -> DeepSeekAiConfigScreen(app = app, onShowToast = onShowToast)
+            1 -> DeepSeekAiConfigScreen(
+                app = app,
+                onImportLayoutFile = onImportLayoutFile,
+                onExportLayoutFile = onExportLayoutFile,
+                onCopyToClipboard = onCopyToClipboard,
+                onReadClipboard = onReadClipboard,
+                onShowToast = onShowToast
+            )
             2 -> FramesWallpapersEffectsScreen(
                 app = app,
                 onPickGalleryWallpaper = onPickGalleryWallpaper,
@@ -528,9 +538,14 @@ private fun SystemTakeoverScreen(
 @Composable
 private fun DeepSeekAiConfigScreen(
     app: AuraApplication,
+    onImportLayoutFile: () -> Unit = {},
+    onExportLayoutFile: () -> Unit = {},
+    onCopyToClipboard: (String, String) -> Unit = { _, _ -> },
+    onReadClipboard: () -> String = { "" },
     onShowToast: (String) -> Unit
 ) {
     val config by app.settingsRepository.aiConfig.collectAsState()
+    val settings by app.settingsRepository.settings.collectAsState()
     val scope = rememberCoroutineScope()
 
     var apiKey by remember(config.apiKey) { mutableStateOf(config.apiKey) }
@@ -660,6 +675,109 @@ private fun DeepSeekAiConfigScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // 0.5 External AI Control Bridge (solves Muse / Gemini / Qwen "操作不了灵枢内部布局"!)
+        item {
+            SettingsCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Security, contentDescription = null, tint = AuraCyan)
+                    Spacer(Modifier.width(8.dp))
+                    Text("第三方 AI 接管接口（Muse / Gemini / 千问）", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "已开放 3 种安全标准入口，零无障碍权限即可让 Muse 等第三方 AI 直接帮灵枢整理桌面：\n" +
+                        "① 深链接口：lingshu://layout?json=... 或 ?b64=...、lingshu://action?cmd=...\n" +
+                        "② JSON 导入/导出：支持文件或剪贴板导入（自动识别 Markdown 代码块）\n" +
+                        "③ Android Direct Actions：apply_layout / organize_desktop / get_installed_apps / undo_layout",
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.5.sp
+                )
+                Spacer(Modifier.height(10.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            val prompt = ExternalAiBridge.buildMuseIntegrationPrompt(
+                                apps = app.appRepository.apps.value,
+                                grid = settings.grid,
+                                includeAppList = true
+                            )
+                            onCopyToClipboard("LingShuMuseGuide", prompt)
+                            onShowToast("已复制对接协议 + 应用清单，直接发给 Muse 即可！")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AuraBlue),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("复制给 Muse 的指令", fontSize = 12.sp) }
+
+                    OutlinedButton(
+                        onClick = {
+                            val appsTxt = ExternalAiBridge.exportInstalledAppsCompact(app.appRepository.apps.value)
+                            onCopyToClipboard("LingShuApps", appsTxt)
+                            onShowToast("已复制 ${app.appRepository.apps.value.size} 个应用包名清单")
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("复制应用清单", color = AuraCyan, fontSize = 12.sp) }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = onImportLayoutFile,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("导入 JSON 文件", color = AuraMint, fontSize = 12.sp) }
+
+                    OutlinedButton(
+                        onClick = onExportLayoutFile,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("导出 JSON 文件", color = Color.White, fontSize = 12.sp) }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val clip = onReadClipboard()
+                        if (clip.isBlank()) {
+                            onShowToast("剪贴板为空，请先复制 Muse 生成的 JSON")
+                        } else {
+                            ExternalAiBridge.buildPreview(
+                                rawJson = clip,
+                                sourceLabel = "剪贴板外部 AI 布局",
+                                installedApps = app.appRepository.apps.value,
+                                grid = settings.grid,
+                                existingLayout = app.desktopRepository.layout.value,
+                                showClockHeader = settings.showClockHeader,
+                                organizer = app.desktopOrganizer
+                            ).fold(
+                                onSuccess = { preview ->
+                                    app.desktopOrganizer.applyPreview(preview)
+                                    onShowToast("已应用布局：${preview.totalPages} 页 · ${preview.folderCount} 个文件夹（首页组件已保留并备份）")
+                                },
+                                onFailure = { err ->
+                                    onShowToast("导入失败：${err.message}")
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = AuraCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("从剪贴板一键应用 AI 布局 JSON", color = AuraCyan, fontSize = 12.5.sp)
+                }
+
+                Spacer(Modifier.height(8.dp))
+                SwitchRow(
+                    title = "允许外部深链免确认直接应用布局",
+                    subtitle = "默认关闭（弹窗确认更安全）；开启后 Muse 调用 lingshu://layout 可立即生效，仍保留首页组件并自动备份快照",
+                    checked = settings.autoApplyExternalLayout,
+                    onCheckedChange = { v ->
+                        app.settingsRepository.updateSettings { it.copy(autoApplyExternalLayout = v) }
+                    }
+                )
             }
         }
 
@@ -1437,8 +1555,19 @@ private fun GesturesPrivacyUpdateScreen(
                         onClick = {
                             val clip = onReadClipboard()
                             if (clip.isBlank()) onShowToast("剪贴板为空")
-                            else app.desktopRepository.importLayoutJson(clip).fold(
-                                onSuccess = { onShowToast("导入布局成功！") },
+                            else ExternalAiBridge.buildPreview(
+                                rawJson = clip,
+                                sourceLabel = "剪贴板布局导入",
+                                installedApps = app.appRepository.apps.value,
+                                grid = settings.grid,
+                                existingLayout = app.desktopRepository.layout.value,
+                                showClockHeader = settings.showClockHeader,
+                                organizer = app.desktopOrganizer
+                            ).fold(
+                                onSuccess = { preview ->
+                                    app.desktopOrganizer.applyPreview(preview)
+                                    onShowToast("导入布局成功！（${preview.totalPages} 页 · ${preview.folderCount} 个文件夹）")
+                                },
                                 onFailure = { onShowToast("导入失败：${it.message}") }
                             )
                         },

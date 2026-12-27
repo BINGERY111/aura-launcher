@@ -5,4 +5,8 @@
     <string name="settings_title">灵枢桌面设置</string>
     <string name="notification_listener_label">灵枢桌面通知角标与摘要</string>
     <string name="qs_tile_label">灵枢 AI</string>
+    <string name="shortcut_external_ai_short">AI接管协议</string>
+    <string name="shortcut_external_ai_long">复制灵枢外部 AI 接管协议</string>
+    <string name="shortcut_apps_short">导出应用清单</string>
+    <string name="shortcut_apps_long">复制已安装应用清单给 AI</string>
 </resources>

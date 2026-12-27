@@ -19,7 +19,9 @@ import com.auralauncher.ai.model.LauncherSettings
 import com.auralauncher.ai.model.ThinkingDepth
 import com.auralauncher.ai.model.WallpaperPreset
 import com.auralauncher.ai.model.WidgetGridItem
+import com.auralauncher.ai.system.ExternalAiBridge
 import com.auralauncher.ai.system.GitHubUpdater
+import com.auralauncher.ai.system.ParsedExternalLayout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -131,6 +133,34 @@ class CoreLogicTest {
         assertTrue(cfg.isConfigured)
         assertTrue(cfg.isUsingFreePool)
         assertTrue(DeepSeekClient.defaultFreeModels().any { it.id == "kilo-auto/free" })
+    }
+
+    @Test
+    fun externalAiBridgeParsesFencedPlanFullLayoutAndBase64() {
+        val fencedPlan = """
+            好的，这是给你的极简方案：
+            ```json
+            {
+              "summary": "极简两页",
+              "dockPackages": ["com.tencent.mm"],
+              "pages": [
+                { "title": "主页", "pinnedApps": ["com.autonavi.minimap"], "folders": [] }
+              ]
+            }
+            ```
+        """.trimIndent()
+        val parsed = ExternalAiBridge.parseLayoutJson(fencedPlan).getOrThrow()
+        assertTrue(parsed is ParsedExternalLayout.OrganizePlan)
+        assertEquals("极简两页", (parsed as ParsedExternalLayout.OrganizePlan).plan.summary)
+
+        val fullJson = """{"version":3,"pages":[{"id":"p0","title":"主页","items":[]}],"dock":[]}"""
+        val parsedFull = ExternalAiBridge.parseLayoutJson(fullJson).getOrThrow()
+        assertTrue(parsedFull is ParsedExternalLayout.FullLayout)
+
+        val encoded = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(fullJson.toByteArray(Charsets.UTF_8))
+        val decoded = ExternalAiBridge.decodeBase64Url(encoded).getOrThrow()
+        assertEquals(fullJson, decoded)
     }
 
     @Test

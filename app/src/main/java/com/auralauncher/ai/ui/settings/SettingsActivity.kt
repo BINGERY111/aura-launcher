@@ -18,6 +18,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.model.WallpaperPreset
+import com.auralauncher.ai.system.ExternalAiBridge
 import com.auralauncher.ai.ui.theme.AuraTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -46,6 +47,22 @@ class SettingsActivity : FragmentActivity() {
     ) { uri: Uri? ->
         if (uri != null) {
             importCustomWallpaper(uri)
+        }
+    }
+
+    private val importLayoutJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            importLayoutJsonFromUri(uri)
+        }
+    }
+
+    private val exportLayoutJsonLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            exportLayoutJsonToUri(uri)
         }
     }
 
@@ -82,6 +99,12 @@ class SettingsActivity : FragmentActivity() {
                     onPickGalleryWallpaper = {
                         galleryWallpaperLauncher.launch("image/*")
                     },
+                    onImportLayoutFile = {
+                        importLayoutJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                    onExportLayoutFile = {
+                        exportLayoutJsonLauncher.launch("lingshu-layout.json")
+                    },
                     onCopyToClipboard = { label, text ->
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText(label, text))
@@ -102,6 +125,59 @@ class SettingsActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick++
+    }
+
+    private fun importLayoutJsonFromUri(uri: Uri) {
+        val app = AuraApplication.instance
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("无法读取所选文件")
+                    val settings = app.settingsRepository.settings.value
+                    ExternalAiBridge.buildPreview(
+                        rawJson = raw,
+                        sourceLabel = "JSON 文件导入",
+                        installedApps = app.appRepository.apps.value,
+                        grid = settings.grid,
+                        existingLayout = app.desktopRepository.layout.value,
+                        showClockHeader = settings.showClockHeader,
+                        organizer = app.desktopOrganizer
+                    ).getOrThrow()
+                }
+            }
+            result.fold(
+                onSuccess = { preview ->
+                    app.desktopOrganizer.applyPreview(preview)
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        "已导入布局：${preview.totalPages} 页 · ${preview.folderCount} 个文件夹（已保留首页组件并备份）",
+                        Toast.LENGTH_LONG
+                    ).show()
+                },
+                onFailure = { e ->
+                    Toast.makeText(this@SettingsActivity, "导入失败：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
+    }
+
+    private fun exportLayoutJsonToUri(uri: Uri) {
+        val app = AuraApplication.instance
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val data = app.desktopRepository.exportLayoutJson()
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(data) }
+                        ?: throw IllegalStateException("无法写入目标文件")
+                }.isSuccess
+            }
+            Toast.makeText(
+                this@SettingsActivity,
+                if (ok) "已导出桌面布局 JSON 文件" else "导出失败，请重试",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun importCustomWallpaper(uri: Uri) {

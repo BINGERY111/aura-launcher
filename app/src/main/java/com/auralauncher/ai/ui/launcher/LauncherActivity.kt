@@ -1,11 +1,15 @@
 package com.auralauncher.ai.ui.launcher
 
 import android.Manifest
+import android.app.DirectAction
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.widget.Toast
+import java.util.function.Consumer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -37,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import com.auralauncher.ai.AuraApplication
 import com.auralauncher.ai.model.FolderGridItem
 import com.auralauncher.ai.model.WidgetGridItem
+import com.auralauncher.ai.system.ExternalAiBridge
 import com.auralauncher.ai.ui.ai.AiAssistantOverlay
 import com.auralauncher.ai.ui.ai.AiOrganizerSheet
 import com.auralauncher.ai.ui.settings.SettingsActivity
@@ -351,6 +356,118 @@ class LauncherActivity : FragmentActivity() {
         super.onNewIntent(intent)
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             viewModel.onHomeButtonPressed()
+        }
+    }
+
+    /**
+     * Standard Android Direct Actions (API 29+) so authorized system digital assistants
+     * (Gemini / Qwen / Muse / etc.) can inspect apps, read layout, apply layout JSON,
+     * undo changes, and toggle flashlight directly without AccessibilityService.
+     */
+    override fun onGetDirectActions(
+        cancellationSignal: CancellationSignal,
+        callback: Consumer<MutableList<DirectAction>>
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val actions = mutableListOf(
+                DirectAction.Builder("apply_layout").build(),
+                DirectAction.Builder("organize_desktop").build(),
+                DirectAction.Builder("get_installed_apps").build(),
+                DirectAction.Builder("get_current_layout").build(),
+                DirectAction.Builder("undo_layout").build(),
+                DirectAction.Builder("set_flashlight").build()
+            )
+            callback.accept(actions)
+        } else {
+            super.onGetDirectActions(cancellationSignal, callback)
+        }
+    }
+
+    override fun onPerformDirectAction(
+        actionId: String,
+        arguments: Bundle,
+        cancellationSignal: CancellationSignal,
+        resultListener: Consumer<Bundle>
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            super.onPerformDirectAction(actionId, arguments, cancellationSignal, resultListener)
+            return
+        }
+        val app = AuraApplication.instance
+        val settings = app.settingsRepository.settings.value
+        val result = Bundle()
+        when (actionId) {
+            "get_installed_apps" -> {
+                result.putBoolean("ok", true)
+                result.putString("apps", ExternalAiBridge.exportInstalledAppsCompact(app.appRepository.apps.value))
+                resultListener.accept(result)
+            }
+            "get_current_layout" -> {
+                result.putBoolean("ok", true)
+                result.putString("layout_json", app.desktopRepository.exportLayoutJson())
+                resultListener.accept(result)
+            }
+            "apply_layout" -> {
+                val rawJson = arguments.getString("json").orEmpty()
+                val previewRes = ExternalAiBridge.buildPreview(
+                    rawJson = rawJson,
+                    sourceLabel = "DirectAction 外部布局",
+                    installedApps = app.appRepository.apps.value,
+                    grid = settings.grid,
+                    existingLayout = app.desktopRepository.layout.value,
+                    showClockHeader = settings.showClockHeader,
+                    organizer = app.desktopOrganizer
+                )
+                previewRes.fold(
+                    onSuccess = { p ->
+                        app.desktopOrganizer.applyPreview(p)
+                        result.putBoolean("ok", true)
+                        result.putString("summary", "已应用布局：${p.totalPages} 页 · ${p.folderCount} 个文件夹（已自动备份）")
+                    },
+                    onFailure = { e ->
+                        result.putBoolean("ok", false)
+                        result.putString("error", e.message ?: "解析失败")
+                    }
+                )
+                resultListener.accept(result)
+            }
+            "organize_desktop" -> {
+                val prompt = arguments.getString("prompt").orEmpty().ifBlank { "智能分类整理，保留首页组件" }
+                lifecycleScope.launch {
+                    val res = app.desktopOrganizer.generatePlan(prompt)
+                    res.fold(
+                        onSuccess = { p ->
+                            app.desktopOrganizer.applyPreview(p)
+                            result.putBoolean("ok", true)
+                            result.putString("summary", p.plan.summary)
+                        },
+                        onFailure = { e ->
+                            result.putBoolean("ok", false)
+                            result.putString("error", e.message ?: "整理失败")
+                        }
+                    )
+                    resultListener.accept(result)
+                }
+            }
+            "undo_layout" -> {
+                val latest = app.desktopRepository.snapshots.value.firstOrNull()
+                val ok = latest != null && app.desktopRepository.restoreSnapshot(latest.id)
+                result.putBoolean("ok", ok)
+                result.putString("summary", if (ok) "已恢复：${latest?.label}" else "无可用快照")
+                resultListener.accept(result)
+            }
+            "set_flashlight" -> {
+                val enabled = if (arguments.containsKey("enabled")) arguments.getBoolean("enabled") else null
+                val (ok, msg) = app.systemActions.toggleFlashlight(enabled)
+                result.putBoolean("ok", ok)
+                result.putString("summary", msg)
+                resultListener.accept(result)
+            }
+            else -> {
+                result.putBoolean("ok", false)
+                result.putString("error", "Unknown DirectAction: $actionId")
+                resultListener.accept(result)
+            }
         }
     }
 
