@@ -247,6 +247,8 @@ fun AppIconTile(
     customLabel: String? = null,
     isEditMode: Boolean = false,
     enableTouchHandling: Boolean = true,
+    animate: Boolean = true,
+    showTextShadow: Boolean = true,
     externalPressed: Boolean = false,
     showRemoveFromHome: Boolean = false,
     showAddToHome: Boolean = false,
@@ -337,7 +339,8 @@ fun AppIconTile(
                 FramedIconSurface(
                     iconSize = iconSize,
                     iconShape = iconShape,
-                    frameStyle = frameStyle
+                    frameStyle = frameStyle,
+                    animate = animate
                 ) {
                     if (iconBitmap != null) {
                         Image(
@@ -370,13 +373,17 @@ fun AppIconTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    style = TextStyle(
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.78f),
-                            offset = Offset(0f, 1.5f),
-                            blurRadius = 4f
+                    style = if (showTextShadow) {
+                        TextStyle(
+                            shadow = Shadow(
+                                color = Color.Black.copy(alpha = 0.78f),
+                                offset = Offset(0f, 1.5f),
+                                blurRadius = 4f
+                            )
                         )
-                    ),
+                    } else {
+                        TextStyle.Default
+                    },
                     modifier = Modifier.widthIn(max = 72.dp)
                 )
             }

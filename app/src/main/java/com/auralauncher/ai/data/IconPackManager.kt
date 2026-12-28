@@ -16,6 +16,7 @@ import com.auralauncher.ai.model.IconPackInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,14 +24,19 @@ import kotlinx.coroutines.launch
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 class IconPackManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pm = context.packageManager
 
-    // High-performance in-memory icon bitmap cache (~36MB max for silky 120Hz scrolling)
-    private val bitmapCache = object : LruCache<String, ImageBitmap>(350) {}
+    // High-performance in-memory icon bitmap cache (sized for zero-jank 120Hz scrolling)
+    private val bitmapCache = object : LruCache<String, ImageBitmap>(400) {}
+    private val loadingKeys = ConcurrentHashMap.newKeySet<String>()
+    private val flushScheduled = AtomicBoolean(false)
+    private val targetIconPx = (context.resources.displayMetrics.density * 56f).roundToInt().coerceIn(96, 168)
 
     private val componentToDrawableName = ConcurrentHashMap<String, String>()
     @Volatile
@@ -87,14 +93,42 @@ class IconPackManager(private val context: Context) {
         }
     }
 
+    private fun scheduleIconVersionFlush() {
+        if (flushScheduled.compareAndSet(false, true)) {
+            scope.launch {
+                // Batch all icon updates over 90ms into ONE recomposition instead of 150+ storms!
+                delay(90L)
+                flushScheduled.set(false)
+                _iconVersion.value += 1
+            }
+        }
+    }
+
     fun preloadApps(apps: List<AppInfo>) {
         scope.launch {
+            var loadedAny = false
+            var batchCount = 0
             for (app in apps) {
-                if (bitmapCache.get(cacheKey(app.packageName, app.activityName)) == null) {
-                    loadIconSync(app.packageName, app.activityName)
+                val key = cacheKey(app.packageName, app.activityName)
+                if (bitmapCache.get(key) == null && loadingKeys.add(key)) {
+                    try {
+                        if (loadIconSync(app.packageName, app.activityName) != null) {
+                            loadedAny = true
+                            batchCount++
+                            // Flush smoothly in chunks so visible icons appear fast with minimal recompositions
+                            if (batchCount >= 24) {
+                                batchCount = 0
+                                _iconVersion.value += 1
+                            }
+                        }
+                    } finally {
+                        loadingKeys.remove(key)
+                    }
                 }
             }
-            _iconVersion.value += 1
+            if (loadedAny) {
+                _iconVersion.value += 1
+            }
         }
     }
 
@@ -106,9 +140,15 @@ class IconPackManager(private val context: Context) {
     fun getOrLoadIconAsync(packageName: String, activityName: String = ""): ImageBitmap? {
         val cached = getCachedIcon(packageName, activityName)
         if (cached != null) return cached
+        val key = cacheKey(packageName, activityName)
+        if (!loadingKeys.add(key)) return null
         scope.launch {
-            if (loadIconSync(packageName, activityName) != null) {
-                _iconVersion.value += 1
+            try {
+                if (loadIconSync(packageName, activityName) != null) {
+                    scheduleIconVersionFlush()
+                }
+            } finally {
+                loadingKeys.remove(key)
             }
         }
         return null
@@ -119,7 +159,7 @@ class IconPackManager(private val context: Context) {
             ?: loadSystemAppIcon(packageName, activityName)
             ?: return null
 
-        val imageBitmap = drawableToImageBitmap(drawable, sizePx = 144)
+        val imageBitmap = drawableToImageBitmap(drawable, sizePx = targetIconPx)
         bitmapCache.put(cacheKey(packageName, activityName), imageBitmap)
         if (activityName.isNotEmpty()) {
             bitmapCache.put(cacheKey(packageName, ""), imageBitmap)
@@ -189,6 +229,8 @@ class IconPackManager(private val context: Context) {
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, sizePx, sizePx)
         drawable.draw(canvas)
+        // Pre-upload texture to GPU off the critical frame path for zero first-draw stutter
+        bitmap.prepareToDraw()
         return bitmap.asImageBitmap()
     }
 

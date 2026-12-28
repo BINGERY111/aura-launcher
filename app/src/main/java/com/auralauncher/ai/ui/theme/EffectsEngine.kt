@@ -56,9 +56,12 @@ import kotlin.math.sin
  */
 val LocalIconFrameSpinState = compositionLocalOf<State<Float>?> { null }
 
+private val SharedSparkColors = listOf(AuraCyan, AuraBlue, AuraViolet, AuraMint, Color(0xFFFF85B3))
+
 @Composable
 fun ProvideSharedIconFrameAnimation(
     frameStyle: IconFrameStyle,
+    pauseAnimation: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val needsSpin = frameStyle == IconFrameStyle.NEON_CYBER ||
@@ -69,18 +72,18 @@ fun ProvideSharedIconFrameAnimation(
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
 
-    if (needsSpin && isResumed) {
+    // Keep CompositionLocalProvider at the EXACT same composition position so pausing while scrolling
+    // NEVER tears down or recomposes the desktop tree!
+    val spinState: State<Float>? = if (needsSpin && isResumed && !pauseAnimation) {
         val infinite = rememberInfiniteTransition(label = "sharedFrameSpin")
-        val spinState = infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(4800, easing = LinearEasing), RepeatMode.Restart),
             label = "sharedSpinAngle"
         )
-        CompositionLocalProvider(LocalIconFrameSpinState provides spinState, content = content)
-    } else {
-        CompositionLocalProvider(LocalIconFrameSpinState provides null, content = content)
-    }
+    } else null
+    CompositionLocalProvider(LocalIconFrameSpinState provides spinState, content = content)
 }
 
 /**
@@ -352,7 +355,7 @@ fun AmbientStarlightLayer(
         val t = tState.value
         val w = size.width
         val h = size.height
-        for (i in 0 until 16) {
+        for (i in 0 until 12) {
             val xNorm = (((i * 3571) % 1000) / 1000f + 0.03f * sin((t * 2f * PI + i).toFloat()))
             val yNorm = (((i * 6131) % 1000) / 1000f - t * (0.22f + (i % 3) * 0.08f) + 2f) % 1f
             val alpha = (0.16f + 0.30f * abs(sin((t * 4f * PI + i).toFloat()))).coerceIn(0f, 0.55f)
@@ -403,8 +406,6 @@ fun Modifier.touchSparkEffect(enabled: Boolean): Modifier = composed {
         }
     }
 
-    val sparkColors = remember { listOf(AuraCyan, AuraBlue, AuraViolet, AuraMint, Color(0xFFFF85B3)) }
-
     Modifier
         .pointerInput(Unit) {
             awaitPointerEventScope {
@@ -449,7 +450,7 @@ fun Modifier.touchSparkEffect(enabled: Boolean): Modifier = composed {
                     val dist = 10f + eased * (50f + (k % 3) * 18f)
                     val sx = burst.origin.x + cos(angle).toFloat() * dist
                     val sy = burst.origin.y + sin(angle).toFloat() * dist
-                    val col = sparkColors[(k + burst.seed) % sparkColors.size]
+                    val col = SharedSparkColors[(k + burst.seed) % SharedSparkColors.size]
                     drawCircle(
                         color = col.copy(alpha = alpha * 0.88f),
                         radius = (3.8f * alpha).coerceAtLeast(1f),

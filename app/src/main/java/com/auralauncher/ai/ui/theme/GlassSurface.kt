@@ -15,6 +15,31 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+// Hoisted static brushes: ZERO allocations per recomposition/frame!
+private val DefaultGlassBorderBrush = Brush.linearGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.28f),
+        Color.White.copy(alpha = 0.08f),
+        AuraCyan.copy(alpha = 0.20f)
+    )
+)
+
+private val DefaultAiGlowBorderBrush = Brush.horizontalGradient(
+    colors = listOf(
+        AuraCyan.copy(alpha = 0.72f),
+        AuraBlue.copy(alpha = 0.75f),
+        AuraViolet.copy(alpha = 0.72f)
+    )
+)
+
+private val DefaultAiGlowBgBrush = Brush.horizontalGradient(
+    colors = listOf(
+        Color(0xCC0D162B),
+        Color(0xCC131E3A),
+        Color(0xCC161B36)
+    )
+)
+
 /**
  * High-performance translucent glass surface designed to stay razor-sharp & 120Hz over live wallpaper.
  */
@@ -26,18 +51,11 @@ fun GlassSurface(
     borderWidth: Dp = 0.8.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.28f),
-            Color.White.copy(alpha = 0.08f),
-            AuraCyan.copy(alpha = 0.20f)
-        )
-    )
     Box(
         modifier = modifier
             .clip(shape)
             .background(tint)
-            .border(BorderStroke(borderWidth, borderBrush), shape),
+            .border(BorderStroke(borderWidth, DefaultGlassBorderBrush), shape),
         content = content
     )
 }
@@ -48,26 +66,11 @@ fun AiGlowPillSurface(
     shape: Shape = RoundedCornerShape(28.dp),
     content: @Composable BoxScope.() -> Unit
 ) {
-    val glowBorder = Brush.horizontalGradient(
-        colors = listOf(
-            AuraCyan.copy(alpha = 0.72f),
-            AuraBlue.copy(alpha = 0.75f),
-            AuraViolet.copy(alpha = 0.72f)
-        )
-    )
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        Color(0xCC0D162B),
-                        Color(0xCC131E3A),
-                        Color(0xCC161B36)
-                    )
-                )
-            )
-            .border(BorderStroke(1.1.dp, glowBorder), shape),
+            .background(DefaultAiGlowBgBrush)
+            .border(BorderStroke(1.1.dp, DefaultAiGlowBorderBrush), shape),
         content = content
     )
 }

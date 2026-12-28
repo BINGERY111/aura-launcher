@@ -329,6 +329,12 @@ fun AppDrawerSheet(
                     items(
                         items = gridEntries,
                         key = { it.key },
+                        contentType = { entry ->
+                            when (entry) {
+                                is DrawerGridEntry.LetterDivider -> "header"
+                                is DrawerGridEntry.AppEntry -> "app"
+                            }
+                        },
                         span = { entry ->
                             when (entry) {
                                 is DrawerGridEntry.LetterDivider -> GridItemSpan(maxLineSpan)
@@ -357,18 +363,14 @@ fun AppDrawerSheet(
                                     frameStyle = settings.grid.iconFrame,
                                     showLabel = true,
                                     badgeCount = if (settings.showNotificationBadges) (badgeCounts[app.packageName] ?: 0) else 0,
+                                    animate = false,
+                                    showTextShadow = false,
                                     showAddToHome = true,
                                     appRepository = viewModel.appRepository,
                                     onClick = { viewModel.launchApp(app.packageName, app.activityName, context) },
                                     onAddToHome = { viewModel.addAppToCurrentPage(app) },
                                     onPinToDock = { viewModel.pinToDock(app) },
-                                    onHideApp = { viewModel.hideApp(app) },
-                                    modifier = Modifier.animateItem(
-                                        placementSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMediumLow
-                                        )
-                                    )
+                                    onHideApp = { viewModel.hideApp(app) }
                                 )
                             }
                         }

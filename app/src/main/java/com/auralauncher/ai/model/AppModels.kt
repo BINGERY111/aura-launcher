@@ -3,8 +3,10 @@ package com.auralauncher.ai.model
 import androidx.compose.runtime.Immutable
 
 enum class AppCategory(val displayName: String) {
+    AI("AI 智能"),
     COMMUNICATION("通讯社交"),
     PRODUCTIVITY("效率办公"),
+    EDUCATION("学习阅读"),
     MEDIA("影音娱乐"),
     TOOLS("实用工具"),
     FINANCE("金融支付"),

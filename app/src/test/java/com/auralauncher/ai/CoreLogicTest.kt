@@ -2,11 +2,13 @@ package com.auralauncher.ai
 
 import com.auralauncher.ai.ai.AiToolRegistry
 import com.auralauncher.ai.ai.DeepSeekClient
+import com.auralauncher.ai.data.AppClassifier
 import com.auralauncher.ai.data.DesktopRepository
 import com.auralauncher.ai.data.PinyinMatcher
 import com.auralauncher.ai.model.AiConfig
 import com.auralauncher.ai.model.AiOrganizePlan
 import com.auralauncher.ai.model.AiProviderMode
+import com.auralauncher.ai.model.AppCategory
 import com.auralauncher.ai.model.AppGridItem
 import com.auralauncher.ai.model.AssistantMode
 import com.auralauncher.ai.model.DesktopLayout
@@ -178,6 +180,33 @@ class CoreLogicTest {
         assertEquals(2, c2)
         assertEquals(4, r2)
         assertTrue(!between2)
+    }
+
+    @Test
+    fun appClassifierAccuratelyCategorizesChineseAndGlobalApps() {
+        assertEquals(AppCategory.AI, AppClassifier.classify("com.deepseek.chat", "DeepSeek"))
+        assertEquals(AppCategory.AI, AppClassifier.classify("com.aliyun.tongyi", "通义千问"))
+        assertEquals(AppCategory.AI, AppClassifier.classify("com.larus.nova", "豆包"))
+        assertEquals(AppCategory.AI, AppClassifier.classify("com.google.android.apps.bard", "Gemini"))
+        assertEquals(AppCategory.COMMUNICATION, AppClassifier.classify("com.tencent.mm", "微信"))
+        assertEquals(AppCategory.COMMUNICATION, AppClassifier.classify("com.coolapk.market", "酷安"))
+        assertEquals(AppCategory.FINANCE, AppClassifier.classify("com.eg.android.AlipayGphone", "支付宝"))
+        assertEquals(AppCategory.FINANCE, AppClassifier.classify("com.hexin.plat.android", "同花顺"))
+        assertEquals(AppCategory.SHOPPING, AppClassifier.classify("com.xunmeng.pinduoduo", "拼多多"))
+        assertEquals(AppCategory.SHOPPING, AppClassifier.classify("com.hpbr.bosszhipin", "BOSS直聘"))
+        assertEquals(AppCategory.SHOPPING, AppClassifier.classify("com.tmri.app.main", "交管12123"))
+        assertEquals(AppCategory.TRAVEL, AppClassifier.classify("com.autonavi.minimap", "高德地图"))
+        assertEquals(AppCategory.TRAVEL, AppClassifier.classify("com.MobileTicket", "铁路12306"))
+        assertEquals(AppCategory.MEDIA, AppClassifier.classify("tv.danmaku.bili", "哔哩哔哩"))
+        assertEquals(AppCategory.MEDIA, AppClassifier.classify("com.lemon.lv", "剪映"))
+        assertEquals(AppCategory.EDUCATION, AppClassifier.classify("com.tencent.weread", "微信读书"))
+        assertEquals(AppCategory.EDUCATION, AppClassifier.classify("com.fenbi.android.servant", "粉笔"))
+        assertEquals(AppCategory.PRODUCTIVITY, AppClassifier.classify("com.baidu.netdisk", "百度网盘"))
+        assertEquals(AppCategory.PRODUCTIVITY, AppClassifier.classify("cn.wps.moffice_eng", "WPS Office"))
+        assertEquals(AppCategory.GAMES, AppClassifier.classify("com.miHoYo.Yuanshen", "原神"))
+        assertEquals(AppCategory.TOOLS, AppClassifier.classify("com.follow.clash", "FlClash"))
+        assertEquals(AppCategory.TOOLS, AppClassifier.classify("bin.mt.plus", "MT管理器"))
+        assertEquals(AppCategory.SYSTEM, AppClassifier.classify("com.miui.securitycenter", "安全中心"))
     }
 
     @Test

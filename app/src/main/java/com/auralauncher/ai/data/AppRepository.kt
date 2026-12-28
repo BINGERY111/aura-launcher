@@ -271,41 +271,6 @@ class AppRepository(
     }
 
     private fun classifyApp(pkg: String, label: String, info: ApplicationInfo): AppCategory {
-        val p = pkg.lowercase()
-        val l = label.lowercase()
-
-        // Chinese & popular global app heuristics for accurate categorization
-        return when {
-            listOf("tencent.mm", "mobileqq", "whatsapp", "telegram", "discord", "slack", "dingtalk", "feishu", "lark", "weibo", "xiaohongshu", "zhihu", "douban", "messenger", "dialer", "mms", "contacts", "微信", "qq", "小红书", "微博", "钉钉", "飞书", "电话", "短信").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.COMMUNICATION
-            listOf("alipay", "bank", "icbc", "cmb", "ccb", "abc", "boc", "wallet", "unionpay", "paypal", "支付宝", "银行", "云闪付", "钱包", "理财").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.FINANCE
-            listOf("taobao", "tmall", "jingdong", "pinduoduo", "meituan", "ele.me", "dianping", "amazon", "jd.", "淘宝", "京东", "拼多多", "美团", "饿了么", "大众点评", "闲鱼").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.SHOPPING
-            listOf("autonavi", "baidu.baidumap", "didi", "12306", "ctrip", "qunar", "uber", "maps", "高德", "地图", "滴滴", "铁路", "携程", "打车", "导航").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.TRAVEL
-            listOf("bilibili", "aweme", "douyin", "tiktok", "kuaishou", "youku", "iqiyi", "qqlive", "cloudmusic", "qqmusic", "spotify", "youtube", "netflix", "music", "video", "gallery", "photos", "抖音", "快手", "哔哩", "音乐", "视频", "相册").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.MEDIA
-            listOf("wps", "office", "docs", "notion", "obsidian", "evernote", "youdao", "mail", "outlook", "gmail", "calendar", "notes", "memo", "todo", "github", "termux", "邮箱", "日历", "笔记", "备忘录", "文档").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.PRODUCTIVITY
-            listOf("game", "tmgp", "mihoyo", "genshin", "pubg", "minecraft", "supercell", "steam", "原神", "王者", "游戏").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.GAMES
-            listOf("settings", "systemui", "packageinstaller", "securitycenter", "设置", "安全中心", "应用商店").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.SYSTEM
-            listOf("browser", "chrome", "firefox", "edge", "quark", "camera", "clock", "deskclock", "calculator", "file", "files", "weather", "compass", "recorder", "浏览器", "相机", "时钟", "计算器", "天气", "文件").any { p.contains(it) || l.contains(it) } ->
-                AppCategory.TOOLS
-            else -> when (info.category) {
-                ApplicationInfo.CATEGORY_GAME -> AppCategory.GAMES
-                ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO, ApplicationInfo.CATEGORY_IMAGE -> AppCategory.MEDIA
-                ApplicationInfo.CATEGORY_SOCIAL -> AppCategory.COMMUNICATION
-                ApplicationInfo.CATEGORY_PRODUCTIVITY, ApplicationInfo.CATEGORY_NEWS -> AppCategory.PRODUCTIVITY
-                ApplicationInfo.CATEGORY_MAPS -> AppCategory.TRAVEL
-                else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.category == ApplicationInfo.CATEGORY_ACCESSIBILITY) {
-                    AppCategory.TOOLS
-                } else {
-                    AppCategory.OTHER
-                }
-            }
-        }
+        return AppClassifier.classify(pkg, label, info.category)
     }
 }

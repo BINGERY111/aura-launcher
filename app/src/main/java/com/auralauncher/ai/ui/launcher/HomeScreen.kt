@@ -82,6 +82,9 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -190,18 +193,22 @@ fun HomeScreen(
     var accumulatedVerticalDrag by remember { mutableFloatStateOf(0f) }
     var verticalGestureHandled by remember { mutableStateOf(false) }
 
-    ProvideSharedIconFrameAnimation(frameStyle = settings.grid.iconFrame) {
+    ProvideSharedIconFrameAnimation(
+        frameStyle = settings.grid.iconFrame,
+        pauseAnimation = pagerState.isScrollInProgress || activeDrag != null
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 // Parent-attached touch spark modifier: ZERO touch blocking + sparks draw cleanly on top!
                 .touchSparkEffect(enabled = settings.enableTouchParticles)
         ) {
-            // 1. Live / Custom / System Wallpaper Layer
+            // 1. Live / Custom / System Wallpaper Layer (pauses ambient phase while swiping pages for silky 120Hz!)
             DesktopLiveWallpaperLayer(
                 preset = settings.wallpaperPreset,
                 customImagePath = settings.customWallpaperPath,
-                parallaxProvider = parallaxProvider
+                parallaxProvider = parallaxProvider,
+                animate = !pagerState.isScrollInProgress && activeDrag == null
             )
 
             // 2. Gentle Ambient Floating Starlight Particles
@@ -647,11 +654,14 @@ private fun PageOneSmartHub(
         )
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowMillis = System.currentTimeMillis()
-            metrics = withContext(Dispatchers.IO) { viewModel.systemActions.getHomeQuickMetrics() }
-            delay(15_000L)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                nowMillis = System.currentTimeMillis()
+                metrics = withContext(Dispatchers.IO) { viewModel.systemActions.getHomeQuickMetrics() }
+                delay(15_000L)
+            }
         }
     }
 

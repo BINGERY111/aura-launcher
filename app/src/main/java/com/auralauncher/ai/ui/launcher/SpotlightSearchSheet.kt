@@ -263,6 +263,8 @@ fun SpotlightSearchSheet(
                                         frameStyle = settings.grid.iconFrame,
                                         showLabel = true,
                                         badgeCount = badgeCounts[app.packageName] ?: 0,
+                                        animate = false,
+                                        showTextShadow = false,
                                         showAddToHome = true,
                                         appRepository = viewModel.appRepository,
                                         onClick = {
