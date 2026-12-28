@@ -1,9 +1,9 @@
 name: Build & Publish Aura Launcher Release APK
 
 on:
-  push:
-    tags:
-      - 'v*'
+  # Trigger manually only (do NOT run automatically on tag push) so ephemeral
+  # GitHub runner debug.keystore builds never overwrite locally signed release APKs
+  # and cause Android signature mismatch conflicts during OTA updates.
   workflow_dispatch:
 
 permissions:
